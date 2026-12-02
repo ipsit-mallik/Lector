@@ -308,44 +308,71 @@
          the body row and everything in it while open; the footer stays, so
          the mic pill still shows voice is listening. -->
     <section class="organise-view" id="organiseView" aria-label="Organise pages" hidden>
+      <!-- Header: what this is and how to leave it, nothing else
+           (docs/DESIGN_SYSTEM.md § "Layout patterns"). Cancel drops the
+           draft (asking first when it has changes, organise-discard.js);
+           Done applies it. -->
       <div class="organise-topbar">
         <span class="organise-badge" data-icon="organise" aria-hidden="true"></span>
-        <h1 class="organise-title">Organise pages</h1>
-        <span class="organise-doc" id="organiseDocName"></span>
+        <div class="organise-heading">
+          <h1 class="organise-title">Organise pages</h1>
+          <div class="organise-doc-line">
+            <span class="organise-doc" id="organiseDocName"></span>
+            <span class="unsaved-dot organise-unsaved" id="organiseUnsavedDot" role="img"
+                  aria-label="Unsaved changes" aria-hidden="true"></span>
+          </div>
+        </div>
         <div class="spacer"></div>
-        <button class="icon-btn icon-btn--sm" id="organiseUndoBtn" type="button" data-icon="undo"
-                aria-label="Undo" title="Nothing to undo" aria-disabled="true"></button>
-        <button class="icon-btn icon-btn--sm" id="organiseRedoBtn" type="button" data-icon="redo"
-                aria-label="Redo" title="Nothing to redo" aria-disabled="true"></button>
-        <div class="vline short"></div>
-        <!-- Leaving: Cancel drops the draft (asking first when it has changes,
-             organise-discard.js); Done applies it. -->
         <button class="btn btn-secondary" id="organiseCancelBtn" type="button"
-                title="Back to reading without changing the pages  (Esc)">Cancel</button>
+                title="Back without changing the pages  (Esc)">Cancel</button>
         <button class="btn" id="organiseDoneBtn" type="button"
                 title="Apply the page changes and go back to reading">Done</button>
       </div>
+      <!-- Toolbar, grouped by function, left to right: select, act, delete,
+           undo/redo; the view control (thumbnail size) at the right end. -->
       <div class="organise-actions" role="toolbar" aria-label="Page actions">
-        <button class="organise-action" id="organiseRotateLeftBtn" type="button" data-needs-selection>
+        <label class="checkbox-row organise-select-all">
+          <input type="checkbox" id="organiseSelectAll">
+          <span id="organiseSelectionText" aria-live="polite">Select all</span>
+        </label>
+        <div class="vline short organise-actions-sep"></div>
+        <button class="organise-action" id="organiseRotateLeftBtn" type="button" data-needs-selection
+                data-title="Rotate left">
           <span data-icon="rotate_left" aria-hidden="true"></span>Rotate left
         </button>
-        <button class="organise-action" id="organiseRotateRightBtn" type="button" data-needs-selection>
+        <button class="organise-action" id="organiseRotateRightBtn" type="button" data-needs-selection
+                data-title="Rotate right">
           <span data-icon="rotate_right" aria-hidden="true"></span>Rotate right
         </button>
-        <button class="organise-action organise-action--danger" id="organiseDeleteBtn" type="button" data-needs-selection>
-          <span data-icon="remove" aria-hidden="true"></span>Delete
-        </button>
         <div class="vline short organise-actions-sep"></div>
-        <button class="organise-action" id="organiseExtractBtn" type="button" data-needs-selection>
-          <span data-icon="extract" aria-hidden="true"></span>Extract…
-        </button>
         <button class="organise-action" id="organiseInsertBtn" type="button"
                 title="Add pages from another PDF or from images">
           <span data-icon="insert" aria-hidden="true"></span>Insert…
         </button>
+        <button class="organise-action" id="organiseExtractBtn" type="button" data-needs-selection
+                data-title="Save the selected pages as a new PDF">
+          <span data-icon="extract" aria-hidden="true"></span>Extract…
+        </button>
+        <div class="vline short organise-actions-sep"></div>
+        <button class="organise-action organise-action--danger" id="organiseDeleteBtn" type="button" data-needs-selection
+                data-title="Delete the selected pages  (Delete)">
+          <span data-icon="remove" aria-hidden="true"></span>Delete
+        </button>
+        <div class="vline short organise-actions-sep"></div>
+        <button class="icon-btn icon-btn--sm" id="organiseUndoBtn" type="button" data-icon="undo"
+                aria-label="Undo" title="Nothing to undo" aria-disabled="true"></button>
+        <button class="icon-btn icon-btn--sm" id="organiseRedoBtn" type="button" data-icon="redo"
+                aria-label="Redo" title="Nothing to redo" aria-disabled="true"></button>
         <div class="spacer"></div>
-        <span class="organise-selection" id="organiseSelectionText" aria-live="polite"></span>
-        <button class="organise-action" id="organiseSelectAllBtn" type="button">Select all</button>
+        <!-- One CSS variable on the grid follows it (organise-size.js). -->
+        <div class="organise-size" title="Thumbnail size  (Ctrl + mouse wheel)">
+          <span class="organise-size-icon organise-size-icon--small" data-icon="thumb_small" aria-hidden="true"></span>
+          <div class="range-slider-wrap organise-size-wrap">
+            <input class="range-slider" id="organiseThumbSize" type="range" min="80" max="220" step="1" value="122"
+                   aria-label="Thumbnail size">
+          </div>
+          <span class="organise-size-icon" data-icon="thumb_large" aria-hidden="true"></span>
+        </div>
       </div>
       <div class="organise-scroll" id="organiseScroll">
         <div class="organise-grid-wrap">
@@ -372,7 +399,7 @@
         <span id="fileJobPillLabel"></span>
       </button>
       <span class="highlight-count" id="highlightCount">0 highlights on this page</span>
-      <!-- In Organise pages: "12 pages · 2 changes" (organise.js). -->
+      <!-- In Organise pages: "12 pages · 2 unsaved changes" (organise.js). -->
       <span class="organise-count" id="organiseCount" hidden></span>
       <button class="btn-secondary what-btn" id="referenceFooterBtn"
               title="What can I say?  (?)">What can I say?</button>
@@ -502,6 +529,7 @@
   <script src="../js/pointer-reorder.js"></script>
   <script src="organise-drag.js"></script>
   <script src="organise-grid.js"></script>
+  <script src="organise-size.js"></script>
   <script src="danger-dialog.js"></script>
   <script src="organise-discard.js"></script>
   <script src="organise-insert-places.js"></script>

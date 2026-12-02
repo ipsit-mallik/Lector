@@ -99,7 +99,9 @@ function createDangerDialog({ id, icon, safeLabel, voiceHint }) {
     title.textContent = titleText;
     desc.textContent = descText;
     extra.replaceChildren(...(content ? [content] : []));
-    infoText.textContent = infoLine;
+    // The info line is optional: without one the row isn't shown at all.
+    infoText.textContent = infoLine || "";
+    info.hidden = !infoLine;
     dangerBtn.textContent = dangerLabel;
     scrim.hidden = false;
     releaseTrap = trapFocus(card);

@@ -32,8 +32,9 @@ from pathlib import Path
 
 PAGES = Path(__file__).resolve().parents[1] / "frontend" / "pages"
 SCRIPTS = [PAGES.parent / "js" / "dialog-motion.js", PAGES.parent / "js" / "pointer-reorder.js"] + [PAGES / name for name in (
+    "range-slider.js",
     "page-change-busy.js", "organise-timing.js", "organise-plan.js", "organise-thumbs.js", "organise-motion.js",
-    "organise-drag.js", "organise-grid.js", "danger-dialog.js", "organise-discard.js",
+    "organise-drag.js", "organise-grid.js", "organise-size.js", "danger-dialog.js", "organise-discard.js",
     "organise-insert-places.js", "organise-insert.js",
     "organise-extract.js", "organise.js",
 )]
@@ -160,8 +161,10 @@ function add(parent, tag, id, dataset = {}) { const el = makeEl(tag, id); Object
 const readingView = add(root, "div", "readingView");
 const view = add(readingView, "section", "organiseView");
 view.hidden = true;
-["organiseDocName", "organiseSelectionText"].forEach((id) => add(view, "span", id));
-["organiseUndoBtn", "organiseRedoBtn", "organiseCancelBtn", "organiseDoneBtn", "organiseSelectAllBtn"].forEach((id) => add(view, "button", id));
+["organiseDocName", "organiseSelectionText", "organiseUnsavedDot"].forEach((id) => add(view, "span", id));
+["organiseUndoBtn", "organiseRedoBtn", "organiseCancelBtn", "organiseDoneBtn"].forEach((id) => add(view, "button", id));
+Object.assign(add(view, "input", "organiseSelectAll"), { type: "checkbox", checked: false });
+Object.assign(add(view, "input", "organiseThumbSize"), { type: "range", value: "122", min: "80", max: "220" });
 add(view, "button", "organiseInsertBtn");
 ["organiseRotateLeftBtn", "organiseRotateRightBtn"].forEach((id) => add(view, "button", id, { needs: "" }));
 add(view, "button", "organiseDeleteBtn", { needs: "" });
@@ -240,10 +243,13 @@ const calls = [];
 const held = { thumbnails: [], done: null, actions: [] };
 let nextSource = 0;
 let jobCount = 0;
+const landscapePages = new Set();
 let holdThumbnails = false, holdDone = false, holdActions = false, actionReply = null, doneReply = null;
 // Python doing something other than the page predicted: the next action
 // answers with the draft as it was plus a step of its own.
 let divergeNext = false;
+// The largest thumbnail size the preferences give (settings.ORGANISE_THUMB_SIZE_MAX).
+let prefsMax = 220;
 const pagesNow = () => plans[at];
 const sameDraft = (a, b) => a.length === b.length && a.every((p, i) => p.key === b[i].key && p.turn === b[i].turn);
 function draft(extra = {}) {
@@ -296,7 +302,9 @@ function callApi(method, ...args) {
   if (method === "organise_begin") return Promise.resolve(draft({ page_index: 2 }));
   if (method === "organise_thumbnail") {
     const turn = args[3] || 0;
-    const reply = { image: `AAAA${turn}`, width: turn % 180 ? 120 : 85, height: turn % 180 ? 85 : 120 };
+    // Portrait pages, but for the indices in `landscapePages`.
+    const wide = (turn % 180 !== 0) !== landscapePages.has(args[1]);
+    const reply = { image: `AAAA${turn}`, width: wide ? 120 : 85, height: wide ? 85 : 120 };
     if (!holdThumbnails) return Promise.resolve(reply);
     return new Promise((resolve) => held.thumbnails.push(() => resolve(reply)));
   }
@@ -335,6 +343,9 @@ function callApi(method, ...args) {
     };
     if (!holdActions) return Promise.resolve(answer());
     return new Promise((resolve) => held.actions.push(() => resolve(answer())));
+  }
+  if (method === "get_reading_preferences") {
+    return Promise.resolve({ organise_thumb_size: 150, organise_thumb_size_min: 80, organise_thumb_size_max: prefsMax });
   }
   if (method === "organise_cancel") { plans = [plans[0]]; at = 0; return Promise.resolve({ is_open: true, pages_changed: false }); }
   if (method === "organise_done") {
@@ -550,9 +561,9 @@ const scenarios = {
     dispatch(cell(5), "click", { ctrlKey: true }); out.ctrlOff = selectedPositions();
     dispatch(grid, "click"); out.background = selectedPositions();
     out.after = byId.organiseSelectionText.textContent;
-    dispatch(byId.organiseSelectAllBtn, "click");
-    out.all = selectedPositions().length; out.label = byId.organiseSelectAllBtn.textContent;
-    dispatch(byId.organiseSelectAllBtn, "click"); out.none = selectedPositions().length;
+    dispatch(byId.organiseSelectAll, "click");
+    out.all = selectedPositions().length; out.label = byId.organiseSelectAll.checked;
+    dispatch(byId.organiseSelectAll, "click"); out.none = selectedPositions().length;
     out.cell = [cell(0).attrs["aria-label"], cell(0).attrs.role, cell(3).attrs["aria-label"]];
     return out;
   },
@@ -739,7 +750,7 @@ const scenarios = {
     out.expectedGap = row * COLS + 2;
     out.inCell = y % (CELL_H + GAP_Y) < CELL_H;
     out.barTop = byId.organiseInsertion.style.top;
-    out.expectedBarTop = `${row * (CELL_H + GAP_Y) + 10}px`;
+    out.expectedBarTop = `${row * (CELL_H + GAP_Y) + 8}px`;
     release(x, 250); await settle();
     out.move = actions()[0];
     return out;
@@ -753,7 +764,7 @@ const scenarios = {
     held.thumbnails.shift()(); await settle();
     out.afterOne = thumbCalls().length;
     const paper = cell(0).children[0].children[0];
-    out.painted = [paper.children[0].src.startsWith("data:image/png"), paper.style.width, paper.children[0].hidden];
+    out.painted = [paper.children[0].src.startsWith("data:image/jpeg"), paper.style["--pw"], paper.children[0].hidden];
     while (held.thumbnails.length) { held.thumbnails.shift()(); await settle(); }
     out.total = thumbCalls().length;
     dispatch(cell(11), "click");
@@ -761,7 +772,7 @@ const scenarios = {
     pdrag(cell(11), p.left, p.y); await settle();
     intersectAll(); await settle();
     out.afterMove = thumbCalls().length;
-    out.movedPainted = cell(0).children[0].children[0].children[0].src.startsWith("data:image/png");
+    out.movedPainted = cell(0).children[0].children[0].children[0].src.startsWith("data:image/jpeg");
     return out;
   },
   async doneWithoutChanges() {
@@ -1157,18 +1168,27 @@ const scenarios = {
     intersectAll(); await settle();
     const paper = () => cell(4).children[0].children[0];
     const img = () => paper().children[0];
+    // The check, in the page's box, at the visible page's top-left corner:
+    // the margin round the turned page, as fractions of the box.
+    const check = () => cell(4).children[0].children.find((k) => k.dataset.control === "check");
+    const corner = () => (check() ? [check().style["--check-x"], check().style["--check-y"]] : null);
     dispatch(cell(4), "click");
     const srcBefore = img().src;
+    const cornerBefore = corner();
     dispatch(byId.organiseRotateRightBtn, "click");
-    const out = { turnAtOnce: paper().style["--turn"], imageKept: img().src === srcBefore && !img().hidden };
+    const out = { turnAtOnce: paper().style["--turn"], imageKept: img().src === srcBefore && !img().hidden,
+      cornerBefore, cornerAtOnce: corner() };
     await settle();
     out.whileTurning = { turn: paper().style["--turn"], same: img().src === srcBefore };
     await new Promise((r) => setTimeout(r, 260)); await settle();
     out.after = { turn: paper().style["--turn"], swapped: img().src !== srcBefore, hidden: img().hidden,
-      size: [paper().style.width, paper().style.height] };
+      size: [paper().style["--pw"], paper().style["--ar"]] };
+    out.cornerAfter = corner();
     // Round the clock the short way: back from 90 is -90, never +270.
     dispatch(byId.organiseRotateLeftBtn, "click");
     out.back = paper().style["--turn"];
+    // A landscape image turned a quarter turn: back to the portrait's corner.
+    out.cornerBack = corner();
     return out;
   },
   // Motion: a move slides (the moved page first), a second action finishes
@@ -1287,6 +1307,164 @@ const scenarios = {
       toasts: toasts.length };
     return out;
   },
+  async cellControls() {
+    await api.openOrganise(); await settle();
+    intersectAll(); await settle();
+    const out = {};
+    out.restored = [grid.style["--thumb-size"], byId.organiseThumbSize.value];
+    const control = (i, name) => {
+      const walk = (n) => { for (const k of n.children) { if (k.dataset.control === name) return k; const f = walk(k); if (f) return f; } return null; };
+      return walk(cell(i));
+    };
+    // The check: this page in or out, the rest of the selection kept.
+    dispatch(cell(1), "click");
+    dispatch(control(4, "check"), "click");
+    out.checked = selectedPositions();
+    dispatch(control(4, "check"), "click");
+    out.unchecked = selectedPositions();
+    // The mini bar's rotate: that page alone, the selection left as it is.
+    const before = actions().length;
+    dispatch(control(6, "rotate-right"), "click"); await settle();
+    out.miniRotate = { action: actions()[before], selected: selectedPositions() };
+    // The mini bar's Delete: asks about that page, deletes it alone.
+    dispatch(control(8, "delete"), "click"); await settle();
+    const q = question("organiseDelete");
+    out.miniDeleteAsked = [q.open, q.title, q.desc, q.danger];
+    q.answer(true); await settle();
+    out.miniDeleted = {
+      action: actions()[actions().length - 1], selected: selectedPositions(),
+      count: byId.organiseCount.textContent, dot: byId.organiseUnsavedDot.classList.contains("is-shown"),
+      toast: toasts[toasts.length - 1].text,
+    };
+    // A press on a control is a click, never the start of a drag.
+    const r = cell(2).getBoundingClientRect();
+    pointer(control(2, "rotate-left"), "pointerdown", r.left + 40, r.top + 40);
+    pointer(grid, "pointermove", r.left + 120, r.top + 120);
+    out.noDrag = lifted() === null;
+    pointer(grid, "pointerup", r.left + 120, r.top + 120, { buttons: 0 });
+    // The "+" before page 4, and the one after the last page.
+    picks.push({ path: "C:/Files/Appendix.pdf" });
+    dispatch(control(3, "insert-before"), "click"); await settle();
+    out.fromGap = [insertDialog().places, insertDialog().caption];
+    insertDialog().answer(true); await settle();
+    out.insertedAt = actions()[actions().length - 1];
+    picks.push({ path: "C:/Files/Appendix.pdf" });
+    const last = grid.children.filter((c) => !c.classList.contains("is-leaving")).length - 1;
+    out.lastHasEnd = cell(last).classList.contains("is-last");
+    dispatch(control(last, "insert-end"), "click"); await settle();
+    out.fromEnd = insertDialog().places;
+    insertDialog().answer(false); await settle();
+    // "· was N": page 1 moved to the end.
+    const total = grid.children.filter((c) => !c.classList.contains("is-leaving")).length;
+    organiseActNow("move", { positions: [0], gap: total }); await settle();
+    const wasOf = (i) => (cell(i).children[1].children[1].hidden ? "" : cell(i).children[1].children[1].textContent);
+    out.was = [wasOf(total - 1), wasOf(0), cell(total - 1).attrs["aria-label"]];
+    return out;
+  },
+  async controlKeys() {
+    await api.openOrganise(); await settle();
+    const out = {};
+    dispatch(cell(1), "click"); dispatch(cell(4), "click", { ctrlKey: true });
+    // Enter on a page selects it alone, as a click does.
+    key(cell(4), "Enter");
+    out.enter = selectedPositions();
+    // The toolbar's controls keep their keys: Space on Select all, the
+    // arrows on the size slider, Enter and Space on a button.
+    const kept = (target, k) => { const ev = key(target, k); return [ev.defaultPrevented, selectedPositions(), grid.children.indexOf(activeElement)]; };
+    out.spaceOnSelectAll = kept(byId.organiseSelectAll, " ");
+    out.arrowOnSlider = kept(byId.organiseThumbSize, "ArrowRight");
+    out.enterOnButton = kept(byId.organiseRotateLeftBtn, "Enter");
+    // An arrow from a toolbar button still moves the grid's focus.
+    out.arrowOnButton = kept(byId.organiseRotateLeftBtn, "ArrowRight");
+    out.homeOnSlider = kept(byId.organiseThumbSize, "Home");
+    // A click on the slider or Select all leaves the focus there: every key
+    // they don't use themselves still works the grid.
+    for (const [name, target] of [["slider", byId.organiseThumbSize], ["selectAll", byId.organiseSelectAll]]) {
+      key(target, "Delete"); await settle();
+      const q = question("organiseDelete");
+      out[`deleteFrom_${name}`] = [q.open, q.title];
+      q.answer(false); await settle();
+      const before = actions().length;
+      key(target, "ArrowRight", { ctrlKey: true }); await settle();
+      out[`ctrlArrowFrom_${name}`] = actions().slice(before).map((a) => a[0]);
+    }
+    return out;
+  },
+  // A page turned before its first image arrives, and that image is
+  // landscape: the turn's scale follows the image's shape, not the A4
+  // placeholder's it was worked out from.
+  async largerMax() {
+    prefsMax = 300;
+    await api.openOrganise(); await settle();
+    intersectAll(); await settle();
+    return {
+      asked: calls.find((c) => c[0] === "organise_thumbnail"),
+      slider: [byId.organiseThumbSize.min, byId.organiseThumbSize.max],
+    };
+  },
+  async wasAfterUndo() {
+    await api.openOrganise(); await settle();
+    const wasOf = (i) => (cell(i).children[1].children[1].hidden ? "" : cell(i).children[1].children[1].textContent);
+    const labels = () => [wasOf(2), wasOf(3)];
+    const out = {};
+    // Page 3 after page 4: page 3 is the one moved.
+    organiseActNow("move", { positions: [2], gap: 4 }); await settle();
+    out.first = labels();
+    // Page 4 (now at 3) after page 3: back in order, nothing moved.
+    organiseActNow("move", { positions: [2], gap: 4 }); await settle();
+    out.second = labels();
+    // Undo: the first move's order again, so its page is labelled again.
+    dispatch(byId.organiseUndoBtn, "click"); await settle();
+    out.undone = labels();
+    dispatch(byId.organiseRedoBtn, "click"); await settle();
+    dispatch(byId.organiseUndoBtn, "click"); await settle();
+    out.undoneAgain = labels();
+    return out;
+  },
+  async edgeSpoken() {
+    await api.openOrganise(); await settle();
+    intersectAll(); await settle();
+    const control = (i, name) => {
+      const walk = (n) => { for (const k of n.children) { if (k.dataset.control === name) return k; const f = walk(k); if (f) return f; } return null; };
+      return walk(cell(i));
+    };
+    const said = (intent) => {
+      const before = toasts.length;
+      context.__insert.handleCommand({ intent });
+      return toasts.slice(before).map((t) => t.text);
+    };
+    const out = {};
+    dispatch(cell(4), "click");
+    // The "+" after the last page: only the start and the end.
+    picks.push({ path: "C:/Files/Appendix.pdf" });
+    const last = grid.children.filter((c) => !c.classList.contains("is-leaving")).length - 1;
+    dispatch(control(last, "insert-end"), "click"); await settle();
+    out.endPlaces = insertDialog().places;
+    out.endBefore = said("INSERT_BEFORE");
+    insertDialog().answer(false); await settle();
+    // The "+" before page 4: "there" is offered, "after" isn't.
+    picks.push({ path: "C:/Files/Appendix.pdf" });
+    dispatch(control(3, "insert-before"), "click"); await settle();
+    out.gapAfter = said("INSERT_AFTER");
+    insertDialog().answer(false); await settle();
+    return out;
+  },
+  async lateLandscape() {
+    landscapePages.add(0);
+    holdThumbnails = true;
+    await api.openOrganise(); await settle();
+    intersectAll(); await settle();
+    const paper = () => cell(0).children[0].children[0];
+    const check = () => cell(0).children[0].children.find((k) => k.dataset.control === "check");
+    const look = () => [paper().style["--turn"], paper().style["--turn-scale"], check().style["--check-x"], check().style["--check-y"]];
+    dispatch(cell(0), "click");
+    dispatch(byId.organiseRotateRightBtn, "click"); await settle();
+    const out = { placeholder: look(), firstAsked: calls.find((c) => c[0] === "organise_thumbnail") };
+    held.thumbnails.shift()(); await settle(); // page 1 at its old turn: landscape
+    out.arrived = look();
+    out.hidden = paper().children[0].hidden;
+    return out;
+  },
 };
 
 scenarios[process.env.SCENARIO]().then(
@@ -1327,9 +1505,9 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["title"], "Annual Report")
         self.assertTrue(out["viewShown"])
         self.assertTrue(out["organising"])
-        self.assertEqual(out["count"], "12 pages")
+        self.assertEqual(out["count"], "12 pages · no changes")
         # Insert works without a selection.
-        self.assertEqual(out["idle"], {"text": "12 pages", "rotate": ["true", "Select pages first"], "insert": None})
+        self.assertEqual(out["idle"], {"text": "Select all", "rotate": ["true", "Select pages first"], "insert": None})
         self.assertEqual(out["click"], [3])
         self.assertEqual(out["ctrlClick"], [3, 5])
         self.assertEqual(out["shiftClick"], [5, 6, 7])  # from the last click, Ctrl or not
@@ -1337,8 +1515,10 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["rotateNow"], "false")
         self.assertEqual(out["ctrlOff"], [6, 7])
         self.assertEqual(out["background"], [])
-        self.assertEqual(out["after"], "12 pages")
-        self.assertEqual((out["all"], out["label"], out["none"]), (12, "Select none", 0))
+        self.assertEqual(out["after"], "Select all")
+        # The Select all checkbox: ticked with every page selected, a second
+        # click selects none.
+        self.assertEqual((out["all"], out["label"], out["none"]), (12, True, 0))
         self.assertEqual(out["cell"], ["Page 1", "option", "Page 4"])
 
     def test_the_keyboard(self):
@@ -1357,7 +1537,79 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["deleteAsked"], "Delete 2 pages?")  # the Delete key asks
         self.assertEqual(out["ctrlA"], 12)
         self.assertTrue(out["undo"])
-        self.assertEqual(out["count"], "12 pages")  # the move undone
+        self.assertEqual(out["count"], "12 pages · no changes")  # the move undone
+
+    def test_the_toolbars_controls_keep_their_own_keys(self):
+        out = self.run_scenario("controlKeys")
+        self.assertEqual(out["enter"], [4])
+        self.assertEqual(out["spaceOnSelectAll"], [False, [4], 4])
+        self.assertEqual(out["arrowOnSlider"], [False, [4], 4])
+        self.assertEqual(out["enterOnButton"], [False, [4], 4])
+        self.assertEqual(out["arrowOnButton"], [True, [4], 5])
+        self.assertEqual(out["homeOnSlider"], [False, [4], 5])
+        # Focus left on the slider or on Select all by a click: Delete still
+        # asks to delete the selection, Ctrl+→ still moves it.
+        for name in ("slider", "selectAll"):
+            with self.subTest(control=name):
+                self.assertEqual(out[f"deleteFrom_{name}"], [True, "Delete 1 page?"])
+                self.assertEqual(out[f"ctrlArrowFrom_{name}"], ["shift"])
+
+    def test_thumbnails_are_drawn_for_the_largest_size_python_allows(self):
+        out = self.run_scenario("largerMax")
+        # 300px wide × √2 tall × a pixel ratio of 1, not the 220px built in.
+        self.assertEqual(out["asked"], ["organise_thumbnail", "doc", 0, 424, 0])
+        self.assertEqual(out["slider"], ["80", "300"])
+
+    def test_was_labels_follow_undo_to_the_move_that_made_the_order(self):
+        out = self.run_scenario("wasAfterUndo")
+        self.assertEqual(out["first"], ["", "· was 3"])
+        self.assertEqual(out["second"], ["", ""])
+        # Regression: the label went to page 4, the page of the move undone.
+        self.assertEqual(out["undone"], ["", "· was 3"])
+        self.assertEqual(out["undoneAgain"], ["", "· was 3"])
+
+    def test_a_place_refused_from_an_edge_plus_names_only_what_is_offered(self):
+        out = self.run_scenario("edgeSpoken")
+        self.assertEqual(out["endPlaces"], [["At the start", False], ["At the end", True]])
+        # Regression: it promised "there", which this dialog doesn't offer.
+        self.assertEqual(out["endBefore"], ["From that +, the new pages can go at the start or at the end."])
+        self.assertEqual(out["gapAfter"], [
+            "From the + between pages, the new pages can go there, at the start or at the end.",
+        ])
+
+    def test_a_page_turned_before_its_landscape_image_arrives_is_sized_by_that_image(self):
+        out = self.run_scenario("lateLandscape")
+        self.assertEqual(out["firstAsked"], ["organise_thumbnail", "doc", 0, 311, 0])
+        # Turned while still the A4 placeholder: scaled for a portrait page.
+        self.assertEqual(out["placeholder"], ["90deg", "0.7071", "0", "0.25"])
+        # The landscape image at its old turn, stood on its side: scaled to
+        # fill the box, and the check at the visible page's corner.
+        self.assertEqual(out["arrived"], ["90deg", "1.4118", "0", "0.0009"])
+        self.assertFalse(out["hidden"])
+
+    def test_a_pages_own_controls(self):
+        out = self.run_scenario("cellControls")
+        # The size stored last time, on the grid and the slider.
+        self.assertEqual(out["restored"], ["150px", "150"])
+        self.assertEqual(out["checked"], [1, 4])
+        self.assertEqual(out["unchecked"], [1])
+        self.assertEqual(out["miniRotate"], {"action": ["rotate", {"positions": [6], "degrees": 90}], "selected": [1]})
+        self.assertEqual(out["miniDeleteAsked"], [
+            True, "Delete 1 page?", "Page 9 is removed from this document. You can undo this with Ctrl+Z.", "Delete",
+        ])
+        self.assertEqual(out["miniDeleted"], {
+            "action": ["delete", {"positions": [8]}], "selected": [1],
+            "count": "11 pages · 2 unsaved changes", "dot": True, "toast": "Deleted 1 page",
+        })
+        self.assertTrue(out["noDrag"])
+        places, caption = out["fromGap"]
+        self.assertEqual(places, [["At the start", False], ["Before page 4", True], ["At the end", False]])
+        self.assertEqual(caption, "Become pages 4–6 of 14")
+        self.assertEqual(out["insertedAt"][0:2], ["insert", {"source": "insert-0", "gap": 3}])
+        self.assertTrue(out["lastHasEnd"])
+        self.assertEqual(out["fromEnd"], [["At the start", False], ["At the end", True]])
+        self.assertEqual(out["was"][0:2], ["· was 1", ""])
+        self.assertIn("was page 1", out["was"][2])
 
     def test_dragging(self):
         out = self.run_scenario("drag")
@@ -1379,7 +1631,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         later = translate(out["nextFrame"])
         self.assertEqual((later[0] - now[0], later[1] - now[1]), (20, 20))
         self.assertTrue(out["bar"]["shown"])
-        self.assertEqual(out["bar"]["left"], "150.5px")  # in the column gap left of page 2
+        self.assertEqual(out["bar"]["left"], "150px")  # in the column gap left of page 2
         self.assertEqual(out["move"], ["move", {"positions": [8], "gap": 1}])
         self.assertEqual(out["order"], ["doc:0", "doc:8", "doc:1"])
         self.assertEqual(out["selectedAfter"], [1])  # the click after the release cleared nothing
@@ -1391,7 +1643,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["windowListeners"], 0)  # nothing left listening
         self.assertEqual(out["selfDrop"], 1)  # dropped on itself: no second call
         self.assertEqual(out["badge"], "2 pages")
-        self.assertEqual(out["rowEndBar"], f"{6 * 156 + 148 + 4 - 1.5}px")
+        self.assertEqual(out["rowEndBar"], f"{6 * 156 + 148 + 4 - 2}px")
         self.assertEqual(out["rowEnd"], ["move", {"positions": [0], "gap": 7}])
 
     def test_a_press_that_barely_moves_is_a_click_not_a_drag(self):
@@ -1448,9 +1700,11 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
     def test_thumbnails_are_lazy_three_at_a_time_and_drawn_once(self):
         out = self.run_scenario("thumbnails")
         self.assertEqual(out["first"], 3)
-        self.assertEqual(out["args"], ["organise_thumbnail", "doc", 0, 120, 0])  # the page at its turn
+        # The page at its turn, drawn once at the largest size's long edge
+        # (220 × √2 at a pixel ratio of 1).
+        self.assertEqual(out["args"], ["organise_thumbnail", "doc", 0, 311, 0])
         self.assertEqual(out["afterOne"], 4)
-        self.assertEqual(out["painted"], [True, "85px", False])
+        self.assertEqual(out["painted"], [True, "1", False])  # fills the box's width
         self.assertEqual(out["total"], 12)
         self.assertEqual(out["afterMove"], 12)  # moving pages draws nothing again
         self.assertTrue(out["movedPainted"])
@@ -1466,7 +1720,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
     def test_done_with_changes_shows_the_card_first_blocks_keys_and_reloads(self):
         out = self.run_scenario("doneWithChanges")
         self.assertEqual(out["rotate"], ["rotate", {"positions": [2], "degrees": 90}])
-        self.assertEqual(out["count"], "12 pages · 1 change")
+        self.assertEqual(out["count"], "12 pages · 1 unsaved change")
         self.assertTrue(out["busyAtOnce"])  # before Python has answered
         self.assertEqual(out["ariaBusy"], "true")
         self.assertEqual(out["doneAsked"], 1)
@@ -1509,14 +1763,14 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         out = self.run_scenario("cancelWith")
         self.assertEqual(out["escAsked"], {
             "open": True,
-            "title": "Discard page changes?",
-            "desc": "Your 2 changes to the pages won’t be applied. The document stays as it was.",
-            "info": "To keep them, choose Keep editing, then Done.",
+            "title": "Discard your changes?",
+            "desc": "You made 2 changes to the pages. Leaving now throws them away.",
+            "info": "",
             "safe": "Keep editing", "danger": "Discard changes",
             "focused": "safe",  # Enter by reflex keeps the work
         })
         self.assertTrue(out["openWhileAsking"])
-        self.assertEqual(out["afterKeep"], {"open": True, "steps": "12 pages · 2 changes", "cancels": 0, "focus": 5})
+        self.assertEqual(out["afterKeep"], {"open": True, "steps": "12 pages · 2 unsaved changes", "cancels": 0, "focus": 5})
         self.assertTrue(out["buttonAsked"])
         self.assertTrue(out["askedOnce"])  # a second Cancel while asking changes nothing
         self.assertEqual(out["escInQuestion"], {"open": False, "organise": True})
@@ -1530,9 +1784,9 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["asked"], {
             "open": True,
             "title": "Delete 3 pages?",
-            "desc": "Pages 4–6 are removed from Annual Report.",
-            "info": "Undo brings them back. The PDF on disk doesn’t change until you save.",
-            "safe": "Cancel", "danger": "Delete 3 pages",
+            "desc": "The selected pages are removed from this document. You can undo this with Ctrl+Z.",
+            "info": "",
+            "safe": "Cancel", "danger": "Delete",
             "focused": "safe",
             "strip": ["4", "5", "6"],
         })
@@ -1540,12 +1794,12 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertTrue(out["keyAsks"])  # the Delete key asks too
         self.assertEqual(out["deleted"], ["delete", {"positions": [3, 4, 5]}])
         self.assertEqual(out["toast"], ["Deleted 3 pages", "Undo"])
-        self.assertEqual(out["count"], "9 pages · 1 change")
-        self.assertEqual(out["scattered"], ["Delete 3 pages?", "3 pages are removed from Annual Report."])
-        self.assertEqual(out["single"], ["Delete 1 page?", "Page 2 is removed from Annual Report.", "Delete 1 page"])
+        self.assertEqual(out["count"], "9 pages · 1 unsaved change")
+        self.assertEqual(out["scattered"], ["Delete 3 pages?", "The selected pages are removed from this document. You can undo this with Ctrl+Z."])
+        self.assertEqual(out["single"], ["Delete 1 page?", "The selected page is removed from this document. You can undo this with Ctrl+Z.", "Delete"])
         self.assertEqual(out["many"], ["1", "2", "3", "4", "5", "6", "+2 more"])
         self.assertEqual(out["everyPage"], {
-            "asked": False, "toast": ["A PDF needs at least one page. Leave one unselected."],
+            "asked": False, "toast": ["A PDF needs at least one page. Keep one or use Extract instead."],
         })
 
     def test_insert_asks_where_then_puts_every_page_in_selected(self):
@@ -1586,7 +1840,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["focus"], 12)
         self.assertTrue(out["newPill"])
         self.assertEqual(out["toast"], ["Inserted 1 page from locked.pdf", "Undo"])
-        self.assertEqual(out["count"], "13 pages · 1 change")
+        self.assertEqual(out["count"], "13 pages · 1 unsaved change")
         self.assertFalse(out["closed"])
         # Nothing selected: the start and the end, the end chosen.
         self.assertEqual(out["idlePlaces"], [["At the start", False], ["At the end", True]])
@@ -1622,7 +1876,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
             "open": True, "phase": "Taking the pages", "buttons": ["Cancel"], "actions": 0,  # Esc didn't close it
         })
         self.assertEqual(out["afterDone"], {
-            "open": False, "deleted": ["delete", {"positions": [3, 4, 5]}], "count": "9 pages · 1 change",
+            "open": False, "deleted": ["delete", {"positions": [3, 4, 5]}], "count": "9 pages · 1 unsaved change",
         })
         self.assertEqual(out["deleteToast"], [
             "Saved Annual Report (pages 4–6).pdf, beside the original and removed them here", ["Undo", "Show in folder"],
@@ -1668,7 +1922,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertIn("doc:6@90deg", out["rotate"]["shownAtOnce"])
         self.assertEqual(len(out["delete"]["shownAtOnce"]), 11)
         self.assertEqual(len(out["insert"]["shownAtOnce"]), 14)
-        self.assertEqual(out["count"], "14 pages · 5 changes")
+        self.assertEqual(out["count"], "14 pages · 5 unsaved changes")
 
     def test_a_step_python_does_differently_goes_back_to_pythons_draft(self):
         out = self.run_scenario("diverged")
@@ -1681,7 +1935,7 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["python"][-1], "doc:11@180deg")
         self.assertEqual(out["sent"], 1)  # the step queued behind it was dropped
         self.assertEqual(out["toast"], "Couldn't move that page")
-        self.assertEqual(out["count"], "12 pages · 1 change")
+        self.assertEqual(out["count"], "12 pages · 1 unsaved change")
         self.assertEqual(out["undoTitle"], "Undo  (Ctrl+Z)")
 
     def test_five_quick_moves_reach_python_in_order_and_end_right(self):
@@ -1714,8 +1968,15 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["turnAtOnce"], "90deg")
         self.assertTrue(out["imageKept"])
         self.assertEqual(out["whileTurning"], {"turn": "90deg", "same": True})
-        self.assertEqual(out["after"], {"turn": "0deg", "swapped": True, "hidden": False, "size": ["120px", "85px"]})
+        self.assertEqual(out["after"], {"turn": "0deg", "swapped": True, "hidden": False, "size": ["1", "1.4118"]})
         self.assertEqual(out["back"], "-90deg")
+        # The check keeps to the visible page's top-left corner: a portrait
+        # page fills the box; turned, it lies across the middle, and the page
+        # drawn at its new turn puts the corner exactly where the turn left it.
+        self.assertEqual(out["cornerBefore"], ["0", "0.0009"])
+        self.assertEqual(out["cornerAtOnce"], ["0", "0.2496"])
+        self.assertEqual(out["cornerAfter"], ["0", "0.2496"])
+        self.assertEqual(out["cornerBack"], ["0", "0.0009"])
 
     def test_motion_slides_fades_and_never_waits(self):
         out = self.run_scenario("motion")
@@ -1753,12 +2014,12 @@ class OrganiseViewBehaviourTests(unittest.TestCase):
         self.assertEqual(out["turnedAtOnce"], "-90deg")
         self.assertEqual(out["toast"], ["Couldn't rotate that page"])
         self.assertEqual(out["turnAfter"], "0deg")
-        self.assertEqual(out["count"], "12 pages")
+        self.assertEqual(out["count"], "12 pages · no changes")
         self.assertEqual(out["stillSelected"], [0])
         # A refusal the page can see itself is said at once and never sent.
         self.assertEqual(out["everyPage"], {"ok": False, "reason": "every_page"})
         self.assertEqual(out["everyPageSent"], 0)
-        self.assertEqual(out["everyPageToast"], "A PDF needs at least one page. Leave one unselected.")
+        self.assertEqual(out["everyPageToast"], "A PDF needs at least one page. Keep one or use Extract instead.")
 
 
 if __name__ == "__main__":

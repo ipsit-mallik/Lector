@@ -1106,18 +1106,22 @@ class PdfDocument:
             doc.close()
 
     @_reads
-    def render_plan_thumbnail(self, source: str, index: int, width_px: int, turn: int = 0):
-        """A page of the plan, `width_px` wide as it is now, then turned
-        `turn` degrees clockwise (a multiple of 90): the open document's own
-        page, or one of a source Insert holds. None for a page that isn't
-        there."""
+    def render_plan_thumbnail(self, source: str, index: int, long_edge_px: int, turn: int = 0):
+        """A page of the plan, its longer side `long_edge_px` as it is now,
+        then turned `turn` degrees clockwise (a multiple of 90): the open
+        document's own page, or one of a source Insert holds. None for a page
+        that isn't there."""
         if source == page_plan.DOC:
             doc = self._doc
         else:
             doc = self._page_sources.get(source)
         if not doc or not 0 <= index < len(doc):
             return None
-        return self._thumbnail(doc[index], width_px, turn)
+        page = doc[index]
+        long_side = max(page.rect.width, page.rect.height)
+        # Unrounded: the scale is then exactly the long side's.
+        width_px = long_edge_px * page.rect.width / long_side if long_side else long_edge_px
+        return self._thumbnail(page, width_px, turn)
 
     def _plan_pages(self, plan: page_plan.Plan) -> list[tuple[str | None, int, int]]:
         """`plan` as `engine.apply_page_plan` takes it; ValueError unless

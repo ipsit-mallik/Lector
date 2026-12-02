@@ -260,19 +260,20 @@ class OrganiseController(Controller):
         self._doc.drop_page_sources()
         return {**self._state(), "pages_changed": False, "history_trimmed": False}
 
-    def organise_thumbnail(self, source: str, index: int, width: int, turn: int = 0) -> dict:
-        """A page of the draft, `width` pixels wide (clamped) as the page is
-        now, then turned `turn` degrees clockwise (0, 90, 180 or 270): at
-        once the grid turns the image it has on screen, and a turned page's
-        own image replaces it when this answers."""
+    def organise_thumbnail(self, source: str, index: int, size: int, turn: int = 0) -> dict:
+        """A page of the draft, its longer side `size` pixels (clamped), as
+        the page is now, then turned `turn` degrees clockwise (0, 90, 180 or
+        270), as a JPEG. The grid asks once per page at its largest size and
+        scales the image down in CSS for smaller ones; a turned page's own
+        image replaces the one the grid turned on screen when this answers."""
         index = checks.page_index(index)
-        if not isinstance(source, str) or index is None or not checks.finite(width) or not self._is_turn(turn):
+        if not isinstance(source, str) or index is None or not checks.finite(size) or not self._is_turn(turn):
             return {"image": None, "width": 0, "height": 0}
-        width = max(checks.MIN_THUMBNAIL_PX, min(int(width), checks.MAX_THUMBNAIL_PX))
-        pix = self._doc.render_plan_thumbnail(source, index, width, turn)
+        size = max(checks.MIN_THUMBNAIL_PX, min(int(size), checks.MAX_ORGANISE_THUMB_PX))
+        pix = self._doc.render_plan_thumbnail(source, index, size, turn)
         if pix is None:
             return {"image": None, "width": 0, "height": 0}
-        return {"image": checks.pixmap_to_png_b64(pix), "width": pix.width, "height": pix.height}
+        return {"image": checks.pixmap_to_jpeg_b64(pix), "width": pix.width, "height": pix.height}
 
     def organise_done(self) -> dict:
         """Leave Organise, applying the draft to the open document as one

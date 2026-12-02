@@ -311,8 +311,8 @@ class Api:
     def organise_cancel(self) -> dict:
         return self._organise_controller.organise_cancel()
 
-    def organise_thumbnail(self, source: str, index: int, width: int, turn: int = 0) -> dict:
-        return self._organise_controller.organise_thumbnail(source, index, width, turn)
+    def organise_thumbnail(self, source: str, index: int, size: int, turn: int = 0) -> dict:
+        return self._organise_controller.organise_thumbnail(source, index, size, turn)
 
     def organise_done(self) -> dict:
         return self._organise_controller.organise_done()
@@ -449,6 +449,9 @@ class Api:
 
     def set_outline_width(self, width: float) -> dict:
         return self._settings.set_outline_width(width)
+
+    def set_organise_thumb_size(self, size: float) -> dict:
+        return self._settings.set_organise_thumb_size(size)
 
     def get_onboarding_seen(self) -> bool:
         return self._settings.get_onboarding_seen()

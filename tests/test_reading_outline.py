@@ -15,6 +15,7 @@ folder and settings.json is redirected to one, so nothing touches the
 developer's own files.
 """
 import base64
+import json
 import sys
 import tempfile
 import unittest
@@ -218,6 +219,48 @@ class ReadingPreferenceTests(_ApiCase):
     def test_the_outline_panel_is_200px_by_default_within_168_and_400(self):
         prefs = self.api.get_reading_preferences()
         self.assertEqual((prefs["outline_width"], prefs["outline_width_min"], prefs["outline_width_max"]), (200, 168, 400))
+
+    def test_organise_thumbnails_are_122px_by_default_within_80_and_220(self):
+        prefs = self.api.get_reading_preferences()
+        self.assertEqual(
+            (prefs["organise_thumb_size"], prefs["organise_thumb_size_min"], prefs["organise_thumb_size_max"]),
+            (122, 80, 220),
+        )
+
+    def test_the_organise_thumbnail_size_is_remembered_within_the_limits(self):
+        self.assertEqual(self.api.set_organise_thumb_size(180.4)["organise_thumb_size"], 180)
+        self.assertEqual(store.get_organise_thumb_size(), 180)
+        self.assertEqual(self.api.set_organise_thumb_size(10)["organise_thumb_size"], 80)
+        self.assertEqual(self.api.set_organise_thumb_size(999)["organise_thumb_size"], 220)
+        # Anything but a finite number is ignored at the bridge.
+        for bad in ("150", None, True, float("nan"), float("inf"), [150]):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.api.set_organise_thumb_size(bad)["organise_thumb_size"], 220)
+        with self.assertRaises(ValueError):
+            store.set_organise_thumb_size("big")
+        data = store._load()
+        data["organise_thumb_size"] = "huge"
+        store._save(data)
+        self.assertEqual(store.get_organise_thumb_size(), 122)
+
+    def test_an_infinite_or_nan_stored_size_falls_back_and_never_breaks_the_preferences(self):
+        # Python's json reads `Infinity`, `-Infinity`, `NaN` and `1e999`; a
+        # hand-edited settings file holding one used to make round() raise,
+        # and with it every get_reading_preferences call.
+        for bad in ("Infinity", "-Infinity", "NaN", "1e999"):
+            with self.subTest(bad=bad):
+                data = store._load()
+                data["organise_thumb_size"] = json.loads(bad)
+                data["outline_panel_width"] = json.loads(bad)
+                store._save(data)
+                prefs = self.api.get_reading_preferences()
+                self.assertEqual(prefs["organise_thumb_size"], 122)
+                self.assertEqual(prefs["outline_width"], 200)
+        # A whole number too big for a float is still a number: clamped.
+        data = store._load()
+        data["organise_thumb_size"] = 10 ** 400
+        store._save(data)
+        self.assertEqual(store.get_organise_thumb_size(), 220)
 
     def test_its_width_is_remembered_within_the_limits(self):
         self.assertEqual(self.api.set_outline_width(312.6)["outline_width"], 313)

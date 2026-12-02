@@ -27,6 +27,10 @@ const OrganiseInsertDialog = (() => {
     INSERT_AT_END: "end",
   };
   const NO_SELECTION = "No pages are selected, so the new pages can go at the start or the end.";
+  const FROM_GAP = "From the + between pages, the new pages can go there, at the start or at the end.";
+  // From the "+" before the first page or after the last, which are the
+  // start and the end themselves: no third place.
+  const FROM_EDGE = "From that +, the new pages can go at the start or at the end.";
 
   let scrim = null;
   let card = null;
@@ -43,7 +47,7 @@ const OrganiseInsertDialog = (() => {
   let settle = null;
   let resizes = null;
   let columnsShown = null;
-  // { source, positions, total, place, choose, forget } while open.
+  // { source, positions, total, preset, place, choose, forget } while open.
   let s = null;
 
   function el(tag, className, text) {
@@ -130,7 +134,7 @@ const OrganiseInsertDialog = (() => {
   }
 
   function places() {
-    return Places.places(s.positions, s.total);
+    return Places.places(s.positions, s.total, s.preset);
   }
 
   function chosenPlace() {
@@ -211,7 +215,7 @@ const OrganiseInsertDialog = (() => {
         if (!s || s.source.source !== wanted || !thumb.image) return;
         const img = document.createElement("img");
         img.alt = "";
-        img.src = `data:image/png;base64,${thumb.image}`;
+        img.src = `data:image/jpeg;base64,${thumb.image}`;
         thumbEl.replaceChildren(img);
       })
       .catch((err) => console.error("organise-insert: thumbnail", err));
@@ -271,11 +275,13 @@ const OrganiseInsertDialog = (() => {
   }
 
   // `source` is `Api.organise_add_source`'s answer for the file chosen;
-  // `positions` the selection, `total` the pages in the draft. After the
-  // selection is the place when there is one, else the end.
-  function open({ source, positions, total, choose, forget }) {
+  // `positions` the selection, `total` the pages in the draft; `preset` the
+  // gap of the "+" it was opened from (else null). That gap is the place
+  // when there is one, else after the selection, else the end.
+  function open({ source, positions, total, preset = null, choose, forget }) {
     build();
-    s = { source, positions, total, place: Places.defaultPlace(positions), choose, forget };
+    const place = Places.defaultPlace(positions, { preset, total });
+    s = { source, positions, total, preset, place, choose, forget };
     renderSource();
     renderPlaces();
     renderPreview();
@@ -290,10 +296,15 @@ const OrganiseInsertDialog = (() => {
   }
 
   // A place said by name. Before and after need a selection: without one
-  // the reason is said and nothing changes.
+  // the reason is said and nothing changes. Opened from a "+", "before" is
+  // the place before the page it was next to.
   function pickSpoken(value) {
-    if (places().some((p) => p.value === value)) pick(value);
-    else showToast(NO_SELECTION);
+    const offered = places();
+    const here = offered.some((p) => p.value === "here");
+    const wanted = value === "before" && here ? "here" : value;
+    if (offered.some((p) => p.value === wanted)) pick(wanted);
+    else if (s.preset === null || s.preset === undefined) showToast(NO_SELECTION);
+    else showToast(here ? FROM_GAP : FROM_EDGE);
   }
 
   // TOOL_CONFIRM/CANCEL/DIALOG_PICK and the INSERT_* places arrive while

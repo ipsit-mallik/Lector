@@ -12,10 +12,21 @@ import math
 # little more.
 MIN_THUMBNAIL_PX = 16
 MAX_THUMBNAIL_PX = 480
+# Organise's grid asks for its largest thumbnail size times the screen's pixel
+# ratio, once per page, and scales that one image down in CSS for every
+# smaller size (docs/ARCHITECTURE.md § "Organise thumbnails").
+MAX_ORGANISE_THUMB_PX = 1400
+# JPEG for Organise's thumbnails: a scanned page's PNG is several times the
+# size for no visible difference at thumbnail scale.
+ORGANISE_THUMB_JPEG_QUALITY = 82
 
 
 def pixmap_to_png_b64(pix) -> str:
     return base64.b64encode(pix.tobytes("png")).decode("ascii")
+
+
+def pixmap_to_jpeg_b64(pix, quality: int = ORGANISE_THUMB_JPEG_QUALITY) -> str:
+    return base64.b64encode(pix.tobytes("jpeg", jpg_quality=quality)).decode("ascii")
 
 
 def finite(value) -> bool:

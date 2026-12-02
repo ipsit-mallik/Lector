@@ -19,6 +19,7 @@ import datetime
 import functools
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -626,6 +627,14 @@ OUTLINE_WIDTH_MIN = 168
 OUTLINE_WIDTH_MAX = 400
 
 
+def _is_finite_number(value: object) -> bool:
+    """Whether a stored or given value is a usable number: not a bool, and
+    not NaN or ±inf (Python's json reads `NaN`, `Infinity` and `1e999`)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
+
+
 def _clamp_outline_width(value) -> int:
     return min(OUTLINE_WIDTH_MAX, max(OUTLINE_WIDTH_MIN, round(value)))
 
@@ -634,7 +643,7 @@ def get_outline_width() -> int:
     """The stored width, kept within the panel's limits; the default when
     none is stored or the stored value isn't a number."""
     value = _load().get(_OUTLINE_WIDTH_KEY)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _is_finite_number(value):
         return OUTLINE_WIDTH_DEFAULT
     return _clamp_outline_width(value)
 
@@ -645,6 +654,40 @@ def set_outline_width(width: float) -> int:
     stored = _clamp_outline_width(width)
     data = _load()
     data[_OUTLINE_WIDTH_KEY] = stored
+    _save(data)
+    return stored
+
+
+# Organise pages' thumbnail size: the width of a portrait page in the grid, in
+# CSS pixels, chosen with the toolbar's slider or Ctrl + mouse wheel.
+_ORGANISE_THUMB_SIZE_KEY = "organise_thumb_size"
+ORGANISE_THUMB_SIZE_DEFAULT = 122
+ORGANISE_THUMB_SIZE_MIN = 80
+ORGANISE_THUMB_SIZE_MAX = 220
+
+
+def _clamp_organise_thumb_size(value) -> int:
+    return min(ORGANISE_THUMB_SIZE_MAX, max(ORGANISE_THUMB_SIZE_MIN, round(value)))
+
+
+def get_organise_thumb_size() -> int:
+    """The stored size, kept within the slider's limits; the default when
+    none is stored or the stored value isn't a number."""
+    value = _load().get(_ORGANISE_THUMB_SIZE_KEY)
+    if not _is_finite_number(value):
+        return ORGANISE_THUMB_SIZE_DEFAULT
+    return _clamp_organise_thumb_size(value)
+
+
+@_serialized
+def set_organise_thumb_size(size: float) -> int:
+    """Stores `size` within the slider's limits and returns what was stored.
+    Raises ValueError for anything that isn't a finite number."""
+    if not _is_finite_number(size):
+        raise ValueError(f"not a thumbnail size: {size!r}")
+    stored = _clamp_organise_thumb_size(size)
+    data = _load()
+    data[_ORGANISE_THUMB_SIZE_KEY] = stored
     _save(data)
     return stored
 

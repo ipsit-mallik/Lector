@@ -25,6 +25,7 @@ Options go in the URL (combine them with `&`):
 | Option | Values | Pages |
 |---|---|---|
 | `theme` | `light` (default), `dark`, `sepia` | all |
+| `variant` | `toolbar` (default; the chosen design), `contextual` (rejected alternative, ignore) | organise-v2 |
 | `unsavedHighlights` | `true` (default), `false` | reader-tier1 |
 | `signedPdf` | `false` (default), `true` | reader-tier1 |
 | `compressResult` | `smaller` (default), `already%20compact` | reader-tier1 |
@@ -41,6 +42,7 @@ Example: `reader-tier1.html?theme=dark&signedPdf=true`.
 | `home-tier1.html` | Home's new Tools page; the Choose-a-PDF step; Convert to PDF; the Recent row ⋯ menu with the tools added | Click a tool card; "Add files…" in Convert adds an e-book and shows its note; Recent in the sidebar, then a row's ⋯ |
 | `home-tier2.html` | The same Tools page with the Tier 2 "Pages" section: Organise pages, Combine files, Split; the Recent row ⋯ menu gains Organise pages… and Split… | Combine: reorder, add and remove files, and the note for a password-protected input. Split: "Every N pages" or "Page ranges", the live preview of the files it will make, the warning for pages left out (try `1–10, 41–120`), and the error that disables the button (try `1-200`, or `0` pages) |
 | `organise-tier2.html` | The reader's ⋯ menu with Organise pages, and the Organise pages view | Click, Ctrl+click and Shift+click to select; drag to reorder; Rotate; Delete (the confirmation dialog, then the toast with Undo); Select all then Delete (refused: a PDF needs a page); Extract (with "Save in"); Insert (position choices); Undo and Redo; Done, then the reader's page count has changed |
+| `organise-v2.html` | **The Organise pages view, redesigned. Supersedes the layout of the view in `organise-tier2.html`.** One header (title, document name, unsaved dot · Cancel, Done), one toolbar grouped by function (Select all · Rotate · Insert, Extract · Delete · Undo, Redo, with thumbnail size on the right), status bar with status only | Hover a page (lift, checkbox, Rotate/Delete mini-bar); hover between pages for "+"; Ctrl/Shift+click; drag a selected group (drop line, "was N" label); the size slider; Delete (confirmation); Select all then Delete (refused); Cancel after a change (discard prompt); Done |
 
 ## What is placeholder
 

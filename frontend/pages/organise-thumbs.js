@@ -8,13 +8,21 @@
 // background, then put in its place once the rotation has finished, turned
 // back to 0 in the same frame, so nothing visibly changes. The image on
 // screen is never cleared while one is on its way.
+//
+// Sized by CSS alone (organise.css, organise-size.js): each page is drawn
+// once, at the largest thumbnail size times the screen's pixel ratio, and
+// the grid's --thumb-size scales every image. A cell only records the shape
+// of its image (--ar) and how much of its box's width it takes (--pw), so a
+// size change runs no code per cell and asks Python for nothing.
 "use strict";
 
 // How many thumbnails are drawn at once; the rest wait their turn.
 const ORGANISE_THUMB_CONCURRENCY = 3;
-const ORGANISE_THUMB_BOX_PX = 120;
-// The page's shape until its image arrives (portrait A4 in the 120px box).
-const ORGANISE_THUMB_PLACEHOLDER = { width: 85, height: ORGANISE_THUMB_BOX_PX };
+// A cell's box is --thumb-size wide and this many times as tall: an A4
+// portrait page fills it; any other shape is fitted inside (organise.css).
+const ORGANISE_BOX_RATIO = Math.SQRT2;
+// The page's shape until its image arrives (portrait A4).
+const ORGANISE_THUMB_PLACEHOLDER = { width: 1, height: Math.SQRT2 };
 
 // `pageOf(cell)` is the page a cell shows now; `cellOf(key)` the cell of a
 // page key, which is its source page ("source:index"); `turnMs()` how long
@@ -65,7 +73,7 @@ function createOrganiseThumbs({ scroller, thumbnail, pageOf, cellOf, turnMs }) {
       .then((result) => {
         if (!result || !result.image) return;
         const turns = new Map(cache.get(sourceKey(page)) || []);
-        turns.set(turn, { src: `data:image/png;base64,${result.image}`, width: result.width, height: result.height });
+        turns.set(turn, { src: `data:image/jpeg;base64,${result.image}`, width: result.width, height: result.height });
         cache.set(sourceKey(page), turns);
       })
       .catch((err) => console.error("organise: a thumbnail failed", err))
@@ -109,20 +117,35 @@ function createOrganiseThumbs({ scroller, thumbnail, pageOf, cellOf, turnMs }) {
     return turns && turns.size ? turns.keys().next().value : null;
   }
 
-  // The page fitted into the box, as drawn; the CSS rotation turns the box,
-  // which fits either way since the box is square.
-  function paperSize(thumb) {
+  // The page fitted into the box, as fractions of its width and height.
+  function paperFit(thumb) {
     const { width, height } = thumb || ORGANISE_THUMB_PLACEHOLDER;
-    const scale = ORGANISE_THUMB_BOX_PX / Math.max(width, height);
-    return { width: Math.round(width * scale), height: Math.round(height * scale) };
+    const aspect = width / height;
+    return { pw: Math.min(1, ORGANISE_BOX_RATIO * aspect), ph: Math.min(1, 1 / (ORGANISE_BOX_RATIO * aspect)) };
+  }
+
+  // A quarter turn of the image on screen stands it on its side, which may
+  // not fit the box (or fill it): the scale that makes it as big as the page
+  // drawn at its new turn will be, so the swap that follows changes nothing.
+  function quarterTurnScale({ pw, ph }) {
+    const wide = pw;
+    const tall = ORGANISE_BOX_RATIO * ph;
+    return Math.min(1 / tall, ORGANISE_BOX_RATIO / wide);
   }
 
   function setTurn(cell, deg, instant) {
     const state = cell.thumbState;
-    if (deg === state.css && state.cssSet) return;
+    const quarter = Math.abs(Math.round(deg / 90)) % 2 === 1;
+    // The scale follows the image's shape as well as the turn: an image
+    // arriving at the same turn (the placeholder's shape replaced by a
+    // landscape page's) needs its own.
+    const scale = Math.round((quarter ? quarterTurnScale(state.fit) : 1) * 10000) / 10000;
+    if (deg === state.css && scale === state.scale && state.cssSet) return;
     const paper = cell.paper;
     if (instant) paper.style.transition = "none";
     paper.style.setProperty("--turn", `${deg}deg`);
+    state.scale = scale;
+    paper.style.setProperty("--turn-scale", String(state.scale));
     if (instant) {
       void paper.offsetWidth; // the turn lands before transitions come back
       paper.style.transition = "";
@@ -131,10 +154,38 @@ function createOrganiseThumbs({ scroller, thumbnail, pageOf, cellOf, turnMs }) {
     state.cssSet = true;
   }
 
+  // The visible page's top-left corner in its box, for the check
+  // (organise.css): the margin round the page as it stands on screen,
+  // turned and scaled, as fractions of the box's width and height. Set only
+  // when it changes (an image arriving, a turn), never by a size change,
+  // which the percentages in the CSS follow alone. It moves with a turn
+  // (the same transition as the paper's) and jumps with an instant one.
+  function placeCheck(cell, instant) {
+    const state = cell.thumbState;
+    const { pw, ph } = state.fit;
+    const quarter = Math.abs(Math.round(state.css / 90)) % 2 === 1;
+    const shownW = quarter ? ORGANISE_BOX_RATIO * ph * state.scale : pw;
+    const shownH = quarter ? (pw * state.scale) / ORGANISE_BOX_RATIO : ph;
+    const x = String(Math.round(((1 - shownW) / 2) * 10000) / 10000);
+    const y = String(Math.round(((1 - shownH) / 2) * 10000) / 10000);
+    if (state.checkAt === `${x} ${y}`) return;
+    state.checkAt = `${x} ${y}`;
+    const check = cell.check;
+    if (instant) check.style.transition = "none";
+    check.style.setProperty("--check-x", x);
+    check.style.setProperty("--check-y", y);
+    if (instant) {
+      void check.offsetWidth; // the corner lands before transitions come back
+      check.style.transition = "";
+    }
+  }
+
   function showImage(cell, turn, thumb) {
-    const { width, height } = paperSize(thumb);
-    cell.paper.style.width = `${width}px`;
-    cell.paper.style.height = `${height}px`;
+    const fit = paperFit(thumb);
+    cell.thumbState.fit = fit;
+    const { width, height } = thumb || ORGANISE_THUMB_PLACEHOLDER;
+    cell.paper.style.setProperty("--pw", String(Math.round(fit.pw * 10000) / 10000));
+    cell.paper.style.setProperty("--ar", String(Math.round((width / height) * 10000) / 10000));
     if (thumb && cell.img.src !== thumb.src) cell.img.src = thumb.src;
     cell.img.hidden = !thumb;
     cell.thumbState.imgTurn = thumb ? turn : null;
@@ -152,6 +203,7 @@ function createOrganiseThumbs({ scroller, thumbnail, pageOf, cellOf, turnMs }) {
     const swap = pick !== state.imgTurn || (pick === null && !state.cssSet);
     if (swap) showImage(cell, pick, pick === null ? null : cached(page, pick));
     setTurn(cell, nearestTurn(state.css, page.turn, pick ?? 0), swap || !turning);
+    placeCheck(cell, swap || !turning);
     clearTimeout(state.settleTimer);
     if (settling && pick !== page.turn) {
       state.settleTimer = setTimeout(() => {
@@ -169,7 +221,10 @@ function createOrganiseThumbs({ scroller, thumbnail, pageOf, cellOf, turnMs }) {
     },
     paint,
     fetchTurned,
-    newState: () => ({ imgTurn: null, css: 0, cssSet: false, turn: null, turnUntil: 0, settleTimer: 0 }),
+    newState: () => ({
+      imgTurn: null, css: 0, cssSet: false, turn: null, turnUntil: 0, settleTimer: 0, scale: 1, fit: paperFit(null),
+      checkAt: null,
+    }),
     // What the delete confirmation shows of a page: the image on screen (or
     // null) and the rotation it is shown at.
     view: (cell, page) => {

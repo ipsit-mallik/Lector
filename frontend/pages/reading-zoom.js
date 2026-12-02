@@ -211,12 +211,17 @@ function applyWheelZoom() {
 }
 
 // Ctrl+wheel and a touchpad pinch, anywhere in the window (registered in
-// reading.js).
+// reading.js); while Organise pages is open, its thumbnail size instead.
 function onWheelZoom(ev) {
   if (!(ev.ctrlKey || ev.metaKey)) return;
   // Never the web view's own zoom, wherever the pointer is.
   ev.preventDefault();
   if (document.querySelector(".dialog-scrim:not([hidden])")) return;
+  // Organise pages hides the reader: there it sizes the thumbnails instead.
+  if (isOrganiseOpen()) {
+    organiseWheelSize(ev);
+    return;
+  }
   wheelZoomDelta += ev.deltaY;
   if (!wheelZoomFrame) wheelZoomFrame = requestAnimationFrame(applyWheelZoom);
 }

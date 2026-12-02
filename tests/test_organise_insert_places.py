@@ -57,6 +57,27 @@ class InsertPlacesTests(unittest.TestCase):
                          ["At the start", "Before page 2", "After page 9", "At the end"])
         self.assertEqual([p["gap"] for p in places], [0, 1, 9, 9])
 
+    def test_from_a_gap_its_place_comes_between_the_start_and_the_end(self):
+        # The "+" before page 4 of 9, with pages 6–7 selected: the gap's own
+        # place, whatever is selected.
+        places = self.one("places", [5, 6], 9, 3)
+        self.assertEqual(
+            [(p["value"], p["label"], p["gap"]) for p in places],
+            [("start", "At the start", 0), ("here", "Before page 4", 3), ("end", "At the end", 9)],
+        )
+        self.assertEqual(self.one("defaultPlace", [5, 6], {"preset": 3, "total": 9}), "here")
+
+    def test_the_first_and_last_gaps_are_the_start_and_the_end(self):
+        self.assertEqual([p["value"] for p in self.one("places", [], 9, 0)], ["start", "end"])
+        self.assertEqual(self.one("defaultPlace", [], {"preset": 0, "total": 9}), "start")
+        self.assertEqual([p["value"] for p in self.one("places", [2], 9, 9)], ["start", "end"])
+        self.assertEqual(self.one("defaultPlace", [2], {"preset": 9, "total": 9}), "end")
+
+    def test_three_places_fit_in_one_row_else_one_column(self):
+        self.assertEqual(self.one("columns", [80, 90, 80], 460, 3, 18), 3)
+        # Never 2 + 1: three that don't fit in a row go one per row.
+        self.assertEqual(self.one("columns", [200, 200, 200], 460, 3, 18), 1)
+
     def test_without_a_selection_only_the_start_and_the_end(self):
         places = self.one("places", [], 9)
         self.assertEqual([(p["value"], p["label"], p["gap"]) for p in places],

@@ -24,7 +24,7 @@
    (js/page-change-pending.js marks <html>), then a placeholder tile per page
    (organise.js's showOrganisePlaceholder) until the draft is drawn. A
    placeholder is the page's cell with its number and its paper as a
-   skeleton, A4-shaped, in the 132px box the real thumbnails use. */
+   skeleton, A4-shaped, filling the box the real thumbnails use. */
 .organise-pending .reading-view > .topbar,
 .organise-pending .reading-view > .topbar + .hline,
 .organise-pending .reading-view > .body-row,
@@ -52,19 +52,22 @@
 }
 .organise-page--placeholder { pointer-events: none; }
 .organise-page--placeholder .organise-paper {
-  width: 93px;
-  height: 132px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1.4142;
   outline-color: transparent;
   box-shadow: none;
   transform: none;
 }
 .organise-page--placeholder .organise-page-num { color: var(--text-muted); }
 
-/* ---- Top bar: what this is, Undo/Redo, Done ------------------------------ */
+/* ---- Header: what this is and how to leave it ------------------------------ */
 
+/* Only the view's name, the document (with the unsaved dot) and Cancel, Done
+   (docs/DESIGN_SYSTEM.md § "Layout patterns": nothing else in the header). */
 .organise-topbar {
   flex: none;
-  height: 48px;
+  height: 64px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -76,8 +79,8 @@
 
 .organise-badge {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--radius-md);
   background-color: var(--accent-soft);
   color: var(--accent-strong);
@@ -88,14 +91,27 @@
 
 .organise-badge svg { width: 18px; height: 18px; }
 
-/* The reader's own document title style (.doc-title). */
+/* The name over the document's, as two lines. */
+.organise-heading {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-hair);
+}
+
 .organise-title {
   margin: 0;
-  flex: none;
   font-family: var(--font-serif);
   font-size: var(--text-lg);
-  font-weight: 400;
+  font-weight: 600;
+  line-height: 1.2;
   color: var(--text-primary);
+}
+
+.organise-doc-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .organise-doc {
@@ -107,9 +123,13 @@
   text-overflow: ellipsis;
 }
 
-.organise-topbar .vline { margin: 0 var(--space-1); }
+/* The reader header's unsaved dot (reading.css), shown while the draft has
+   changes; room for it is always kept, so the name never shifts. */
+.organise-unsaved { transform: none; }
 
-/* ---- Action bar: what can be done to the selection ----------------------- */
+.organise-topbar .btn { flex: none; }
+
+/* ---- Toolbar: select · act · delete · undo/redo · (view) size ------------- */
 
 .organise-actions {
   flex: none;
@@ -119,8 +139,18 @@
   align-items: center;
   gap: var(--space-1);
   padding: 0 calc(var(--chrome-pad-x) - var(--space-1));
-  background-color: var(--surface-page);
+  background-color: var(--surface-1);
   border-bottom: 1px solid var(--border);
+}
+
+/* The shared checkbox, in a toolbar: no top margin, and wide enough for
+   "12 of 120 selected" so the buttons after it never move. */
+.checkbox-row.organise-select-all {
+  margin: 0;
+  min-width: 150px;
+  padding: 0 var(--space-1);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .organise-action {
@@ -148,12 +178,15 @@
 .organise-action:active { background-color: var(--state-pressed); }
 
 /* Delete says what it is before it is pressed. */
+.organise-action--danger { color: var(--danger); }
 .organise-action--danger:hover { color: var(--danger); background-color: var(--danger-soft); }
 
 /* Disabled with a reason: dimmed, but still hoverable for its tooltip. */
 .organise-action[aria-disabled="true"],
 .organise-action[aria-disabled="true"]:hover,
-.organise-action[aria-disabled="true"]:active {
+.organise-action[aria-disabled="true"]:active,
+.organise-actions .icon-btn[aria-disabled="true"],
+.organise-actions .icon-btn[aria-disabled="true"]:hover {
   opacity: 0.45;
   cursor: default;
   background: none;
@@ -162,12 +195,22 @@
 
 .organise-actions-sep { margin: 0 var(--space-2); }
 
-.organise-selection {
-  margin-right: var(--space-1);
-  font-size: var(--text-md);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+/* The thumbnail size: the reader's slider between a small and a large page. */
+.organise-size {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+}
+
+.organise-size-icon { display: inline-flex; }
+.organise-size-icon svg { width: 18px; height: 18px; }
+.organise-size-icon--small svg { width: 14px; height: 14px; }
+
+.range-slider-wrap.organise-size-wrap {
+  width: 120px;
+  height: 20px;
 }
 
 /* ---- The grid --------------------------------------------------------------- */
@@ -176,68 +219,123 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 20px 28px;
+  padding: var(--space-6) var(--space-6) var(--space-8) var(--space-3);
   box-sizing: border-box;
   /* A reorder keeps the scroll where it is; the pages slide instead
-     (organise-motion.js). The browser's scroll anchoring would otherwise
-     jump the view a row to follow whichever page it picked as its anchor
-     (measured: a page dragged from the top to row 7 scrolled it 186px). */
+     (organise-motion.js), and a size change keeps its own place
+     (organise-size.js). The browser's scroll anchoring would otherwise jump
+     the view to follow whichever page it picked as its anchor. */
   overflow-anchor: none;
 }
 
 .organise-grid-wrap { position: relative; min-height: 100%; }
 
-.organise-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-  gap: 12px 8px;
-  align-content: start;
+/* One variable sizes everything (organise-size.js): --thumb-size, a portrait
+   page's width, sets the columns' width and nothing else reads it. It is
+   registered as not inherited, so changing it restyles the grid alone, not
+   the thousands of elements in its cells (inherited, a slider drag on 200
+   pages spent 40-65ms a frame restyling them all). A cell is as wide as its
+   column; its box and its page follow by percentages and aspect ratios: the
+   box is an A4 page's shape (organise-thumbs.js's ORGANISE_BOX_RATIO), the
+   page its own shape within it. Columns are left-aligned; the gap between
+   them holds the "+" and the drop line, and the grid's own left padding the
+   first column's "+". Rows are a fixed height from the same variable (the
+   box, the number line and the card's padding), so a page off screen can
+   skip its layout and paint altogether (content-visibility, below) and still
+   take exactly its place. No transition on any size: the grid follows the
+   slider. */
+@property --thumb-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 122px;
 }
 
+.organise-grid {
+  --thumb-size: 122px;
+  --cell-pad: var(--space-2);
+  --page-gap-x: 26px;
+  --label-gap: 6px;
+  --label-h: 18px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(var(--thumb-size) + 2 * var(--cell-pad)));
+  grid-auto-rows: calc(var(--thumb-size) * 1.4142 + 2 * var(--cell-pad) + var(--label-gap) + var(--label-h));
+  column-gap: var(--page-gap-x);
+  row-gap: 18px;
+  justify-content: start;
+  align-content: start;
+  padding-left: var(--page-gap-x);
+}
+
+/* A page off screen is skipped (no layout, no paint) until it comes near:
+   with 200 pages a size change restyled, laid out and painted every one of
+   them each frame. Its paint is clipped to its box plus the gap beside it,
+   which holds its "+", and room for the shadows. */
 .organise-page {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-2);
-  padding: 10px 10px 8px;
-  border: none;
-  border-radius: 10px;
-  background: none;
+  gap: var(--label-gap);
+  padding: var(--cell-pad);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 138px 212px;
+  /* --page-gap-x + --cell-pad, written out: WebView2 computes a calc() of
+     variables here as 0, which clipped the "+" (and its clicks) away. */
+  overflow-clip-margin: 34px;
+  border-radius: var(--radius-lg);
   color: var(--text-secondary);
-  font: inherit;
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-out);
+  outline: none;
 }
 
-.organise-page:hover { background-color: var(--state-hover); }
+/* Hover (not over its "+", which is the gap's) and keyboard focus look the
+   same, and match a Recent grid card's .card-lift (shared/components.css):
+   the page itself lifts by --lift, deepens to --shadow-2 and its edge turns
+   --card-hover-border, all over --dur-base. Nothing is painted around the
+   page: the cell has no hover or selected fill. Its check and mini bar show.
+   Keyboard focus, and its ring, only while the keyboard is in use
+   (organise-grid.js's .is-keyboard, from a key press to the next pointer
+   press): a page focused by opening or by a click shows neither.
+   `translate`, not `transform`, so it adds to the slides organise-motion.js
+   animates and to the page's own rotation. */
+.organise-page:hover:not(:has(.organise-gap-add:hover)) .organise-thumb-box,
+.organise-grid.is-keyboard .organise-page:focus .organise-thumb-box {
+  translate: 0 var(--lift);
+}
 
-.organise-page:focus-visible {
+.organise-grid.is-keyboard .organise-page:focus {
   outline: var(--focus-ring-width) solid var(--focus-ring);
   outline-offset: var(--focus-ring-offset);
 }
 
 .organise-thumb-box {
-  width: 132px;
-  height: 132px;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1.4142;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: translate var(--dur-base) var(--ease-out);
 }
 
-/* The page, turned by the draft (a CSS rotation of the same image; the
-   durations are zeroed under reduced motion, theme.css). Its edge and the
-   selection ring are an outline, which turns with it; the shadow is the
-   elevation token alone, since dark's --shadow-1 is `none` and a list with
-   `none` in it is no shadow at all. */
+/* The page, as wide as a fraction of the box (--pw) and its own shape (--ar),
+   both set once when its image arrives; turned by the draft: a CSS rotation of the same image,
+   scaled on a quarter turn so it fits as the turned page will
+   (organise-thumbs.js; the duration is zeroed under reduced motion). Its edge
+   and the selection ring are an outline, which turns with it; the shadow is
+   the elevation token alone, since dark's --shadow-1 is `none`. */
 .organise-paper {
   display: block;
   box-sizing: border-box;
+  width: calc(100% * var(--pw, 1));
+  aspect-ratio: var(--ar, 0.7071);
   background-color: var(--thumb-paper);
   box-shadow: var(--shadow-1);
   outline: 1px solid var(--border);
-  transform: rotate(var(--turn, 0deg));
-  transition: transform var(--dur-base) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+  transform: rotate(var(--turn, 0deg)) scale(var(--turn-scale, 1));
+  transition: transform var(--dur-base) var(--ease-out),
+              box-shadow var(--dur-base) var(--ease-out),
+              outline-color var(--dur-base) var(--ease-out);
 }
 
 .organise-paper img {
@@ -247,50 +345,182 @@
   filter: var(--thumb-filter);
 }
 
-.organise-page:hover .organise-paper { box-shadow: var(--shadow-2); }
+.organise-page:hover:not(:has(.organise-gap-add:hover)) .organise-paper,
+.organise-grid.is-keyboard .organise-page:focus .organise-paper { box-shadow: var(--shadow-2); }
+.organise-page:not(.is-selected):hover:not(:has(.organise-gap-add:hover)) .organise-paper,
+.organise-grid.is-keyboard .organise-page:not(.is-selected):focus .organise-paper { outline-color: var(--card-hover-border); }
 
-.organise-page-num {
+.organise-page-label {
+  display: flex;
+  align-items: baseline;
+  height: var(--label-h);
+  line-height: var(--label-h);
+  gap: var(--space-1);
+  max-width: 100%;
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-/* Selected: the app's selection tint behind the cell, a 2px accent ring on
-   the page, and a check on the cell's top-left corner. */
-.organise-page.is-selected,
-.organise-page.is-selected:hover {
-  background-color: color-mix(in srgb, var(--accent) var(--selected-tint), var(--bg));
+.organise-page-num { flex: none; }
+
+/* "· was 4": where a moved page came from. */
+.organise-was {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
-/* 2px out from the page, so the cell's own colour runs between them and the
-   ring stands against it on both sides (4.2:1 or more in every theme; flush
-   against dark's light-grey paper it measured 2.3:1). */
-.organise-page.is-selected .organise-paper { outline: 2px solid var(--accent); outline-offset: 2px; }
+.organise-was[hidden] { display: none; }
+
+/* Selected: a 2px accent ring on the page itself and the filled check; no
+   fill behind the page. The ring sits 3px out, so the window's own colour
+   runs between it and the page and it stands against that on both sides
+   (flush against dark's light-grey paper it measured 2.3:1). It is an
+   outline, so it turns with a rotated page and keeps its accent on hover. */
+.organise-page.is-selected .organise-paper { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .organise-page.is-selected .organise-page-num { color: var(--accent-strong); font-weight: 600; }
 
+/* The check, at the top-left corner of the page as it stands on screen: an
+   empty ring on hover or focus, filled with a tick when the page is
+   selected. A click on it adds or removes this page only. It is in the page
+   box, so it lifts with it. --check-x/--check-y are the margin round the
+   page, turned and scaled, as fractions of the box (organise-thumbs.js's
+   placeCheck): set on an image's arrival or a turn, and followed by
+   percentages alone when the size changes, so a slider drag starts no
+   transition and runs no code here. It moves with a turn over the paper's
+   own --dur-base and --ease-out. Its inset is the one it always had on a
+   portrait page that fills the box: 4px out from the corner. */
 .organise-check {
+  --check-inset: calc(var(--space-1) - var(--cell-pad));
   position: absolute;
-  top: 14px;
-  left: 22px;
-  width: 20px;
-  height: 20px;
+  top: calc(var(--check-y, 0) * 100% + var(--check-inset));
+  left: calc(var(--check-x, 0) * 100% + var(--check-inset));
+  z-index: 1;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
-  background-color: var(--accent);
-  color: var(--on-accent);
-  box-shadow: 0 0 0 2px var(--surface-input);
-  display: none;
+  border: 1.5px solid var(--text-tertiary);
+  background-color: var(--surface-input);
+  color: transparent;
+  display: flex;
   align-items: center;
   justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out), visibility var(--dur-fast),
+              left var(--dur-base) var(--ease-out), top var(--dur-base) var(--ease-out);
 }
 
 .organise-check svg { width: 12px; height: 12px; stroke-width: 3; }
-.organise-page.is-selected .organise-check { display: flex; }
+
+.organise-page:hover:not(:has(.organise-gap-add:hover)) .organise-check,
+.organise-grid.is-keyboard .organise-page:focus .organise-check,
+.organise-page.is-selected .organise-check {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.organise-page.is-selected .organise-check {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* The mini bar over the foot of the page: Rotate left, Rotate right, Delete,
+   for this page only. */
+.organise-minibar {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-2);
+  z-index: 1;
+  display: flex;
+  gap: var(--space-hair);
+  padding: 3px;
+  border: 1px solid var(--border-elevated);
+  border-radius: var(--radius-md);
+  background-color: var(--popover-surface);
+  box-shadow: var(--popover-shadow);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  translate: -50% 4px;
+  transition: opacity var(--dur-fast) var(--ease-out), translate var(--dur-fast) var(--ease-out),
+              visibility var(--dur-fast);
+}
+
+.organise-page:hover:not(:has(.organise-gap-add:hover)) .organise-minibar,
+.organise-grid.is-keyboard .organise-page:focus .organise-minibar {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  translate: -50% 0;
+}
+
+.icon-btn.organise-mini-btn { width: 28px; height: 28px; }
+.organise-mini-btn svg { width: 16px; height: 16px; }
+.organise-mini-btn--danger { color: var(--danger); }
+.organise-mini-btn--danger:hover { color: var(--danger); background-color: var(--danger-soft); }
+
+/* "+" in the gap before a page (and after the last one), beside its box: the
+   whole gap is its target, the round button shows while the gap is hovered.
+   It opens Insert pages at that gap. */
+.organise-gap-add {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * (var(--page-gap-x) + var(--cell-pad)));
+  width: var(--page-gap-x);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.organise-gap-add--end { left: calc(100% + var(--cell-pad)); display: none; }
+.organise-page.is-last .organise-gap-add--end { display: flex; }
+
+.organise-gap-plus {
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-input);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow-1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-fast) var(--ease-out), visibility var(--dur-fast);
+}
+
+.organise-gap-plus svg { width: 14px; height: 14px; }
+.organise-gap-add:hover .organise-gap-plus { opacity: 1; visibility: visible; }
+
+/* Nothing of the hover controls while a drag is under way. */
+.organise-grid.is-pointer-dragging .organise-gap-add,
+.organise-grid.is-pointer-dragging .organise-minibar,
+.organise-grid.is-pointer-dragging .organise-page:not(.is-selected) .organise-check { display: none; }
+
+.organise-grid.is-pointer-dragging .organise-page { translate: none; }
 
 /* Inserted pages, until Done. */
 .organise-new {
   position: absolute;
-  top: 14px;
-  right: 22px;
+  top: var(--space-1);
+  right: var(--space-1);
   display: none;
   padding: 1px 7px;
   border-radius: var(--radius-pill);
@@ -303,7 +533,7 @@
 .organise-page.is-new .organise-new { display: block; }
 
 /* Being dragged (organise-drag.js): the pages stay in place, faded, while
-   the lifted preview follows the pointer; the insertion bar says where they
+   the lifted preview follows the pointer; the drop line says where they
    will land. No text selection anywhere in the grid while it goes. */
 .organise-page.is-dragging { opacity: 0.4; }
 
@@ -349,240 +579,16 @@
    so it takes no clicks, drops or focus while it goes. */
 .organise-page.is-leaving { pointer-events: none; }
 
+/* The drop line: 4px of accent in the gap where the pages will land. */
 .organise-insertion {
   position: absolute;
-  width: 3px;
+  width: 4px;
   border-radius: 2px;
   background-color: var(--accent);
   pointer-events: none;
 }
 
 .organise-insertion[hidden] { display: none; }
-
-/* ---- The delete confirmation's pages (organise-discard.js) ------------------ */
-
-/* Up to six of the pages it would delete, as the grid shows them (turned),
-   with their numbers, then "+N more". */
-.organise-delete-strip {
-  display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background-color: var(--surface-1);
-}
-
-.organise-delete-page {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.organise-delete-box {
-  width: 52px;
-  height: 52px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.organise-delete-paper {
-  display: block;
-  width: 36px;
-  height: 46px;
-  background-color: var(--thumb-paper);
-  box-shadow: var(--shadow-1);
-  outline: 1px solid var(--border);
-  transform: rotate(var(--turn, 0deg));
-}
-
-.organise-delete-paper img { display: block; width: 100%; height: 100%; filter: var(--thumb-filter); }
-
-.organise-delete-num,
-.organise-delete-more {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.organise-delete-more { align-self: center; margin-left: var(--space-1); }
-
-/* ---- Insert… (organise-insert.js) -------------------------------------------- */
-
-/* The file chosen: its first page, its name and page count, and Choose…. */
-.organise-insert-source {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-top: var(--space-5);
-  padding: 10px var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background-color: var(--surface-input);
-}
-
-.organise-insert-thumb {
-  flex: none;
-  width: 26px;
-  height: 34px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--thumb-paper);
-  outline: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.organise-insert-thumb img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  filter: var(--thumb-filter);
-}
-
-.organise-insert-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--text-md);
-  color: var(--text-primary);
-}
-
-.organise-insert-meta {
-  margin-left: var(--space-1);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.organise-insert-choose { flex: none; height: 32px; }
-
-/* Where the pages go: the shared segmented control's track and segments
-   (file-tools.css), as a grid of equal columns the full width of the body so
-   its edges line up with the source row's. organise-insert.js sets
-   --places-cols: every option in one row while each label fits on one line
-   at full size, else 2×2 (else one column); text never shrinks or wraps.
-   The 3px between segments matches the track's padding on every side, and
-   leaves room for the focus ring. */
-.segmented.organise-insert-places {
-  display: grid;
-  grid-template-columns: repeat(var(--places-cols, 4), minmax(0, 1fr));
-  gap: 3px;
-  width: 100%;
-  margin-top: var(--space-4);
-}
-
-.organise-insert-places .segmented-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  height: auto;
-  min-height: 30px;
-  padding: var(--space-1) var(--space-2);
-  /* Every segment has the edge the chosen one shows, so choosing one never
-     moves anything. */
-  border: 1px solid transparent;
-}
-
-/* The chosen place: lifted onto --surface-input, a --border-strong edge and
-   600, so it stands out from the track in every theme by more than its
-   colour (dark's --shadow-1 is none). The shadow on its own: combined with
-   anything else, dark's `none` would void the whole list. */
-.organise-insert-places .segmented-btn.selected {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-1);
-}
-
-/* One line, sized for its selected weight: the hidden ::after holds the same
-   words in 600, so the width measured is the widest it gets. */
-.organise-insert-place-label {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  white-space: nowrap;
-}
-
-.organise-insert-place-label::after {
-  content: attr(data-label);
-  height: 0;
-  overflow: hidden;
-  visibility: hidden;
-  font-weight: 600;
-}
-
-/* The preview strip: numbered boxes, not page renders. At most 7 items
-   (first page, last page, the pages either side of the gap, "…"), so its
-   width doesn't grow with the document. The new pages are one dashed block. */
-.organise-insert-preview {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  /* A selected box's ring sits 2px outside it: the tool card doesn't clip
-     (file-tools.css), so the first box stays in line with the source row. */
-  margin-top: var(--space-4);
-}
-
-.organise-insert-pv {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-
-.organise-insert-pv--page {
-  min-width: 26px;
-  padding: 0 3px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
-  background-color: var(--surface-input);
-}
-
-/* The grid's selection mark: a 2px --accent ring set 2px off the page, the
-   number in --accent-strong 600. */
-.organise-insert-pv--page.is-selected {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
-.organise-insert-pv--gap {
-  min-width: 10px;
-  color: var(--text-muted);
-}
-
-.organise-insert-pv--new {
-  min-width: 44px;
-  padding: 0 var(--space-2);
-  border: 1px dashed var(--accent);
-  border-radius: var(--radius-xs);
-  background-color: var(--accent-soft);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
-.organise-insert-caption {
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-/* ---- Extract… (organise-extract.js) ------------------------------------------ */
-
-/* Why the job didn't write the file, under "Also delete". */
-.organise-extract-error { margin-top: var(--space-4); }
 
 /* ---- Footer ------------------------------------------------------------------ */
 

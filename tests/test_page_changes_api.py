@@ -203,10 +203,27 @@ class OrganiseApiTests(_ApiCase):
     def test_thumbnails_of_the_draft(self):
         self.api.organise_begin()
         thumb = self.api.organise_thumbnail(page_plan.DOC, 2, 92)
-        self.assertEqual(thumb["width"], 92)
+        # The size is the longer side (the grid asks once, at its largest
+        # thumbnail), and the image a JPEG, several times smaller than a PNG
+        # of a scanned page.
+        self.assertAlmostEqual(max(thumb["width"], thumb["height"]), 92, delta=1)
+        self.assertGreater(thumb["height"], thumb["width"])  # a portrait page
+        import base64
+        self.assertTrue(base64.b64decode(thumb["image"]).startswith(b"\xff\xd8"))
         for args in ((page_plan.DOC, 9, 92), ("insert-0", 0, 92), (page_plan.DOC, -1, 92), (3, 0, 92)):
             with self.subTest(args=args):
                 self.assertIsNone(self.api.organise_thumbnail(*args)["image"])
+
+    def test_a_thumbnail_is_as_large_as_the_largest_grid_size_asks_and_no_larger(self):
+        self.api.organise_begin()
+        # MuPDF rounds a pixmap's edges outwards: within a pixel.
+        big = self.api.organise_thumbnail(page_plan.DOC, 2, 622)  # 220 × √2 at a pixel ratio of 2
+        self.assertAlmostEqual(max(big["width"], big["height"]), 622, delta=1)
+        capped = self.api.organise_thumbnail(page_plan.DOC, 2, 100000)
+        self.assertAlmostEqual(max(capped["width"], capped["height"]), 1400, delta=1)
+        turned = self.api.organise_thumbnail(page_plan.DOC, 2, 622, 90)
+        # The same long side either way.
+        self.assertEqual(max(turned["width"], turned["height"]), max(big["width"], big["height"]))
 
     def test_turned_thumbnails_are_the_same_page_on_its_side(self):
         self.api.organise_begin()

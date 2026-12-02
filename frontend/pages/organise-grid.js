@@ -4,8 +4,14 @@
 // (organise-plan.js) the moment an action is taken, and Python's draft when
 // the two differ; it reports what the reader did.
 //
-// Cells are buttons (role "option") in a multi-select listbox, with one tab
-// stop that the arrow keys move (roving focus). Each cell belongs to a page
+// Cells are options (role "option") in a multi-select listbox, with one tab
+// stop that the arrow keys move (roving focus). Each holds a few mouse
+// controls of its own, shown on hover (organise.css): a check that adds the
+// page to the selection or takes it out, a mini bar that rotates or deletes
+// that page alone, and a "+" in the gap before it (and after the last page)
+// that opens Insert pages at that gap. They take no keyboard focus and are
+// hidden from assistive technology: the toolbar does the same for the
+// keyboard and for a screen reader. Each cell belongs to a page
 // (its key: the source page), never to a position, so a change reorders the
 // cells already there: no cell or image is made again for a move, and
 // thumbnails (organise-thumbs.js) are never fetched again for one. Changes
@@ -14,6 +20,7 @@
 
 function createOrganiseGrid({
   grid, scroller, insertionBar, thumbnail, onMove, onSelectionChange, onDelete,
+  onPageAction = () => {}, onInsertAt = () => {},
   onRendered = () => {}, onSettled = () => {},
 }) {
   let pages = [];
@@ -21,6 +28,22 @@ function createOrganiseGrid({
   let selected = new Set(); // keys
   let anchorKey = null;
   let focusKey = null;
+  // key -> the page number it had when Organise opened, for the document's
+  // own pages that were moved ("· was 4"); `lastMoved` are the pages of the
+  // move that made the order shown, which are the ones labelled when either
+  // of two could be. `moveOfOrder` remembers that move for each order a move
+  // made, so an Undo or Redo back to an order labels the pages its own move
+  // did, not those of the move just taken back.
+  let movedFrom = new Map();
+  let lastMoved = new Set();
+  let moveOfOrder = new Map();
+
+  // The order of the document's own pages, which only a move changes (an
+  // insert adds other pages, a rotate turns, a delete leaves an order no
+  // move made).
+  function docOrder(list) {
+    return list.filter((page) => page.source === ORGANISE_DOC_SOURCE).map((page) => page.key).join(",");
+  }
 
   const cellsByKey = new Map();
   // Cells of pages taken out of the draft, kept so that an Undo brings back
@@ -53,6 +76,7 @@ function createOrganiseGrid({
   function cellLabel(page, position) {
     const parts = [`Page ${position + 1}`];
     if (page.new) parts.push("new");
+    if (movedFrom.has(page.key)) parts.push(`was page ${movedFrom.get(page.key)}`);
     if (page.turn) parts.push(`rotated ${page.turn}°`);
     if (selected.has(page.key)) parts.push("selected");
     return parts.join(", ");
@@ -66,11 +90,32 @@ function createOrganiseGrid({
     return el;
   }
 
-  // A cell: the page in its 132px box, its number, the check badge and the
-  // "New" pill (the last two shown by the cell's classes).
+  // One of a cell's mouse controls: no tab stop, and no click on it reaches
+  // the cell (a press on it starts no drag either: `cellAt`).
+  function control(tag, className, name, { icon, title } = {}) {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.dataset.control = name;
+    el.tabIndex = -1;
+    el.setAttribute("aria-hidden", "true");
+    if (tag === "button") el.type = "button";
+    if (icon) el.dataset.icon = icon;
+    if (title) el.title = title;
+    // A press keeps the keyboard focus where it was (on the page).
+    el.addEventListener("mousedown", (ev) => ev.preventDefault());
+    return el;
+  }
+
+  function miniButton(name, icon, title, extra = "") {
+    return control("button", `icon-btn icon-btn--sm organise-mini-btn ${extra}`.trim(), name, { icon, title });
+  }
+
+  // A cell: the page in its box (with the mini bar over its foot and the
+  // check at its top-left corner, organise-thumbs.js's placeCheck), its
+  // number (and "· was N" once moved), the "New" pill, and the "+" for the
+  // gap before it; the last page shows one after it as well.
   function buildCell(page) {
-    const cell = document.createElement("button");
-    cell.type = "button";
+    const cell = document.createElement("div");
     cell.className = "organise-page";
     cell.setAttribute("role", "option");
     cell.dataset.key = page.key;
@@ -78,30 +123,74 @@ function createOrganiseGrid({
     img.alt = "";
     img.draggable = false;
     img.hidden = true;
+    // Decoded off the main thread: a page arriving never holds up a frame.
+    img.decoding = "async";
     const paper = span("organise-paper");
     paper.appendChild(img);
+    const mini = span("organise-minibar");
+    mini.append(
+      miniButton("rotate-left", "rotate_left", "Rotate left"),
+      miniButton("rotate-right", "rotate_right", "Rotate right"),
+      miniButton("delete", "remove", "Delete", "organise-mini-btn--danger"),
+    );
     const box = span("organise-thumb-box");
-    box.appendChild(paper);
-    const check = span("organise-check", { icon: "check" });
+    const label = span("organise-page-label");
+    const num = span("organise-page-num");
+    const was = span("organise-was");
+    was.hidden = true;
+    label.append(num, was);
+    const check = control("span", "organise-check", "check", { icon: "check" });
     const pill = span("organise-new", { text: "New" });
-    check.setAttribute("aria-hidden", "true");
     pill.setAttribute("aria-hidden", "true");
-    cell.append(box, span("organise-page-num"), check, pill);
+    const before = control("button", "organise-gap-add", "insert-before", { title: "Insert pages here" });
+    const after = control("button", "organise-gap-add organise-gap-add--end", "insert-end", { title: "Insert pages at the end" });
+    for (const plus of [before, after]) plus.appendChild(span("organise-gap-plus", { icon: "plus" }));
+    box.append(paper, mini, before, after, check);
+    cell.append(box, label, pill);
     cell.paper = paper;
+    cell.check = check;
     cell.img = img;
-    cell.num = cell.children[1];
+    cell.num = num;
+    cell.was = was;
     cell.thumbState = thumbs.newState();
-    mountIcon(check, "check");
-    cell.addEventListener("click", (ev) => clickCell(ev, cell.dataset.key));
+    mountIcons(cell);
+    cell.addEventListener("click", (ev) => {
+      const used = controlOf(ev.target, cell);
+      if (!used) {
+        clickCell(ev, cell.dataset.key);
+        return;
+      }
+      ev.stopPropagation();
+      useControl(used.dataset.control, cell.dataset.key);
+    });
     return cell;
   }
 
-  // A cell drawn as `page` at `position`. One whose number, selection, focus
-  // and turn are as last drawn is left alone: a move touches the few cells
-  // it moved, not all of them (a long document has hundreds).
+  // The control `target` is in, inside `cell`, if any.
+  function controlOf(target, cell) {
+    for (let n = target; n && n !== cell; n = n.parentNode) {
+      if (n.dataset && n.dataset.control) return n;
+    }
+    return null;
+  }
+
+  function useControl(name, key) {
+    const position = positionOf(key);
+    if (position < 0) return; // a deleted page, fading out
+    if (name === "check") togglePage(key);
+    else if (name === "insert-before") onInsertAt(position);
+    else if (name === "insert-end") onInsertAt(pages.length);
+    else onPageAction(name, position);
+  }
+
+  // A cell drawn as `page` at `position`. One whose number, selection, focus,
+  // turn and labels are as last drawn is left alone: a move touches the few
+  // cells it moved, not all of them (a long document has hundreds).
   function updateCell(cell, page, position) {
     const on = selected.has(page.key);
-    const drawn = `${position}|${on}|${page.key === focusKey}|${page.turn}|${Boolean(page.new)}`;
+    const was = movedFrom.get(page.key) || 0;
+    const last = position === pages.length - 1;
+    const drawn = `${position}|${on}|${page.key === focusKey}|${page.turn}|${Boolean(page.new)}|${was}|${last}`;
     if (cell.drawn === drawn) return;
     cell.drawn = drawn;
     cell.dataset.position = String(position);
@@ -109,8 +198,11 @@ function createOrganiseGrid({
     cell.setAttribute("aria-label", cellLabel(page, position));
     cell.classList.toggle("is-selected", on);
     cell.classList.toggle("is-new", Boolean(page.new));
+    cell.classList.toggle("is-last", last);
     cell.tabIndex = page.key === focusKey ? 0 : -1;
     cell.num.textContent = String(position + 1);
+    cell.was.textContent = was ? `· was ${was}` : "";
+    cell.was.hidden = !was;
     thumbs.paint(cell, page);
   }
 
@@ -167,6 +259,14 @@ function createOrganiseGrid({
     const first = animate ? motion.snapshot(liveCells()) : new Map();
     pages = next;
     positions = new Map(pages.map((page, i) => [page.key, i]));
+    const docKeys = docOrder(pages);
+    if (lead.length) {
+      lastMoved = new Set(lead.map((i) => pages[i] && pages[i].key).filter(Boolean));
+      moveOfOrder.set(docKeys, lastMoved);
+    } else if (moveOfOrder.has(docKeys)) {
+      lastMoved = moveOfOrder.get(docKeys);
+    }
+    movedFrom = OrganisePlan.movedOriginals(pages, lastMoved);
     if (selection) selected = new Set(selection.map((i) => pages[i] && pages[i].key).filter(Boolean));
     selected = new Set([...selected].filter((key) => positions.has(key)));
     if (!positions.has(anchorKey)) anchorKey = null;
@@ -226,6 +326,15 @@ function createOrganiseGrid({
     refreshSelection();
   }
 
+  // The check on a page: in or out of the selection, the rest as it is.
+  function togglePage(key) {
+    const next = new Set(selected);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setSelection(next, { anchor: key, focus: key });
+    focusCell(key, { scroll: false });
+  }
+
   function rangeKeys(fromKey, toKey) {
     const a = positionOf(fromKey);
     const b = positionOf(toKey);
@@ -263,6 +372,43 @@ function createOrganiseGrid({
     background.addEventListener("click", (ev) => {
       if (ev.target === background) setSelection([], { anchor: null });
     });
+  }
+
+  // ---- Thumbnail size (organise-size.js) -----------------------------------
+
+  // The cell to keep in place while the thumbnail size changes: the focused
+  // page when it is selected and on screen, else the first selected page on
+  // screen, else the first page on screen.
+  function anchorCell() {
+    if (!pages.length) return null;
+    const view = scroller.getBoundingClientRect();
+    const onScreen = (cell) => {
+      const r = cell.getBoundingClientRect();
+      return r.bottom > view.top && r.top < view.bottom;
+    };
+    const focused = cellsByKey.get(focusKey);
+    if (focused && selected.has(focusKey) && onScreen(focused)) return focused;
+    for (const page of pages) {
+      if (!selected.has(page.key)) continue;
+      const cell = cellsByKey.get(page.key);
+      if (cell && onScreen(cell)) return cell;
+    }
+    return firstOnScreen(view);
+  }
+
+  // The first cell whose bottom is below the scroller's top. Cells are in
+  // reading order, so their bottoms never go back up: a binary search, a
+  // handful of reads however long the document.
+  function firstOnScreen(view) {
+    const cells = liveCells();
+    let lo = 0;
+    let hi = cells.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cells[mid].getBoundingClientRect().bottom > view.top) hi = mid;
+      else lo = mid + 1;
+    }
+    return cells[lo] || null;
   }
 
   // ---- Keyboard -------------------------------------------------------------
@@ -314,12 +460,29 @@ function createOrganiseGrid({
       toggleFocused();
       return true;
     }
+    // Enter selects the focused page alone, as a click does (what a cell did
+    // as a button, before it held buttons of its own).
+    // Only from a page: Enter on a toolbar button still presses it.
+    const onPage = Boolean(ev.target) && ev.target.parentNode === grid;
+    if (ev.key === "Enter" && onPage && !ctrl && !ev.shiftKey && focusKey) {
+      setSelection([focusKey], { anchor: focusKey, focus: focusKey });
+      return true;
+    }
     if (ev.key === "Delete" && !ctrl) {
       onDelete();
       return true;
     }
     return false;
   }
+
+  // Keyboard or pointer, whichever was used last: with the keyboard, the
+  // focused page shows its ring and looks as a hovered one does
+  // (organise.css). A modifier alone (Ctrl held for Ctrl+click) is neither.
+  const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
+  document.addEventListener("keydown", (ev) => {
+    if (!MODIFIER_KEYS.has(ev.key)) grid.classList.add("is-keyboard");
+  }, true);
+  document.addEventListener("pointerdown", () => grid.classList.remove("is-keyboard"), true);
 
   grid.addEventListener("keydown", (ev) => {
     if (handleKey(ev)) {
@@ -330,9 +493,11 @@ function createOrganiseGrid({
 
   // ---- Dragging (organise-drag.js) ---------------------------------------
 
-  // The live cell `target` is in, if any (not one fading out).
+  // The live cell `target` is in, if any (not one fading out); none for a
+  // press on one of a cell's controls, which is a click, never a drag.
   function cellAt(target) {
     for (let n = target; n && n !== grid; n = n.parentNode) {
+      if (n.dataset && n.dataset.control) return null;
       if (n.parentNode === grid) return positions.has(n.dataset.key) ? n : null;
     }
     return null;
@@ -387,5 +552,14 @@ function createOrganiseGrid({
     handleKey,
     // A drag under way ends with nothing changed (Organise is closing).
     cancelDrag: () => drag.cancel(),
+    // The thumbnail size (organise-size.js): what to keep in place, and the
+    // cells' new rectangles for a drag under way.
+    anchorCell,
+    resized: () => drag.refresh(),
+    // Organise is opening on a new draft: no move of an earlier one counts.
+    forgetMoves: () => {
+      lastMoved = new Set();
+      moveOfOrder = new Map();
+    },
   };
 }

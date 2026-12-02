@@ -11,11 +11,11 @@
 "use strict";
 
 const ORGANISE_LIFT_SCALE = 0.9;
-// The insertion bar: 3px wide, in the 8px column gap, from the paper's top
-// to above the page number.
-const ORGANISE_BAR_INSET_TOP_PX = 10;
-const ORGANISE_BAR_INSET_BOTTOM_PX = 34;
-const ORGANISE_BAR_WIDTH_PX = 3;
+// The drop line: 4px wide, in the column gap between pages (organise.css's
+// --page-gap-x), from the page box's top to its foot, above the number.
+const ORGANISE_BAR_INSET_TOP_PX = 8;
+const ORGANISE_BAR_INSET_BOTTOM_PX = 32;
+const ORGANISE_BAR_WIDTH_PX = 4;
 
 function createOrganiseDrag({ grid, scroller, insertionBar, motion, liveCells, cellAt, pickUp, drop }) {
   // ---- The lifted preview ----------------------------------------------------
@@ -29,9 +29,12 @@ function createOrganiseDrag({ grid, scroller, insertionBar, motion, liveCells, c
     preview.setAttribute("aria-hidden", "true");
     const paper = document.createElement("span");
     paper.className = "organise-paper";
-    paper.style.width = cell.paper.style.width;
-    paper.style.height = cell.paper.style.height;
+    // The cell's paper is sized by the grid's CSS variables, which the
+    // preview (outside the grid) doesn't have: its size as laid out now.
+    paper.style.width = `${cell.paper.offsetWidth}px`;
+    paper.style.height = `${cell.paper.offsetHeight}px`;
     paper.style.setProperty("--turn", `${cell.thumbState.css}deg`);
+    paper.style.setProperty("--turn-scale", String(cell.thumbState.scale));
     if (!cell.img.hidden && cell.img.src) {
       const img = document.createElement("img");
       img.alt = "";
@@ -53,8 +56,8 @@ function createOrganiseDrag({ grid, scroller, insertionBar, motion, liveCells, c
   // one is its turned outline; its centre is the same either way).
   function paperBox(cell) {
     const r = cell.paper.getBoundingClientRect();
-    const width = parseFloat(cell.paper.style.width) || r.right - r.left;
-    const height = parseFloat(cell.paper.style.height) || r.bottom - r.top;
+    const width = cell.paper.offsetWidth || r.right - r.left;
+    const height = cell.paper.offsetHeight || r.bottom - r.top;
     const cx = (r.left + r.right) / 2;
     const cy = (r.top + r.bottom) / 2;
     return { left: cx - width / 2, top: cy - height / 2 };

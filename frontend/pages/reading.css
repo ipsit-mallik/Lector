@@ -2,6 +2,7 @@
 @import "../shared/components.css";
 @import "../shared/reference.css";
 @import "organise.css";
+@import "organise-dialogs.css";
 
 html, body { height: 100%; }
 

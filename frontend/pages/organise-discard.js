@@ -1,10 +1,10 @@
 // Organise pages' two danger questions (danger-dialog.js):
 //
-// * "Discard page changes?" — Cancel (or Esc, or the spoken "cancel") while
+// * "Discard your changes?" — Cancel (or Esc, or the spoken "cancel") while
 //   the draft has changes. Keep editing or Discard changes.
 // * "Delete 3 pages?" — Delete (the button, the Delete key, the spoken
-//   "delete pages"). The pages it would delete as small thumbnails
-//   with their numbers, Cancel or "Delete 3 pages".
+//   "delete pages", a page's own Delete). The pages it would delete as
+//   small thumbnails with their numbers, Cancel or Delete.
 //
 // Both resolve true for the danger answer. "confirm" is the danger button,
 // "cancel" the safe one.
@@ -23,11 +23,10 @@ const OrganiseDiscardDialog = (() => {
   // `changes` is the number of actions in the draft.
   function open({ changes }) {
     return dialog.open({
-      titleText: "Discard page changes?",
+      titleText: "Discard your changes?",
       descText: changes === 1
-        ? "Your change to the pages won’t be applied. The document stays as it was."
-        : `Your ${changes} changes to the pages won’t be applied. The document stays as it was.`,
-      infoText: "To keep them, choose Keep editing, then Done.",
+        ? "You made 1 change to the pages. Leaving now throws it away."
+        : `You made ${changes} changes to the pages. Leaving now throws them away.`,
       dangerLabel: "Discard changes",
     });
   }
@@ -79,11 +78,10 @@ const OrganiseDeleteDialog = (() => {
     return item;
   }
 
-  // `pages` is what the grid knows of each selected page (`pageView`),
-  // `docName` the document's title.
-  function open({ pages, docName }) {
+  // `pages` is what the grid knows of each page (`pageView`); `selection`
+  // whether they are the selected pages (else one page's own Delete).
+  function open({ pages, selection = true }) {
     const count = pages.length;
-    const what = describePageNumbers(pages.map((page) => page.number));
     const strip = document.createElement("div");
     strip.className = "organise-delete-strip";
     strip.setAttribute("aria-hidden", "true");
@@ -94,14 +92,14 @@ const OrganiseDeleteDialog = (() => {
       more.textContent = `+${count - ORGANISE_DELETE_THUMBS} more`;
       strip.appendChild(more);
     }
-    const subject = what.charAt(0).toUpperCase() + what.slice(1);
     const pagesWord = count === 1 ? "1 page" : `${count} pages`;
+    let subject = count === 1 ? "The selected page is" : "The selected pages are";
+    if (!selection) subject = count === 1 ? `Page ${pages[0].number} is` : `${pagesWord} are`;
     return dialog.open({
       titleText: `Delete ${pagesWord}?`,
-      descText: `${subject} ${count === 1 ? "is" : "are"} removed from ${docName}.`,
+      descText: `${subject} removed from this document. You can undo this with Ctrl+Z.`,
       content: strip,
-      infoText: "Undo brings them back. The PDF on disk doesn’t change until you save.",
-      dangerLabel: `Delete ${pagesWord}`,
+      dangerLabel: "Delete",
     });
   }
 

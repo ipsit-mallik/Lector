@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tier 2 · Organise pages (v2 redesign)</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<template data-dc>
+<helmet>
+<style>
+body{margin:0}
+button,input{font-family:inherit}
+.btn{height:36px;padding:0 16px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--tp);font-size:13.5px;font-weight:600;cursor:pointer;transition:box-shadow .15s,background .15s}
+.btn:hover{box-shadow:0 2px 8px var(--shadow)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--onAccent)}
+.btn.dng{background:var(--danger);border-color:var(--danger);color:#fff}
+.tb{height:36px;display:inline-flex;align-items:center;gap:7px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--tp);font-size:13.5px;cursor:pointer;white-space:nowrap;transition:background .12s}
+.tb:hover:not(:disabled){background:var(--hover)}
+.tb:disabled{color:var(--tm);opacity:.55;cursor:default}
+.tb.dl:not(:disabled){color:var(--danger)}
+.ib{width:36px;padding:0;justify-content:center}
+.dv{width:1px;height:22px;background:var(--border);margin:0 6px;flex:none}
+.card{position:relative;padding:8px;cursor:pointer}
+.pbox{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+.card:hover .pbox{transform:translateY(-3px)}
+.card:hover .paper{box-shadow:0 10px 24px var(--shadow)!important}
+.chk{position:absolute;top:4px;left:4px;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--tm);background:var(--card);color:var(--onAccent);display:flex;align-items:center;justify-content:center;opacity:0;padding:0;cursor:pointer;transition:opacity .12s;z-index:2}
+.card:hover .chk,.card:focus-within .chk{opacity:1}
+.acts{position:absolute;bottom:8px;left:50%;transform:translate(-50%,4px);display:flex;gap:2px;padding:3px;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:0 4px 12px var(--shadow);opacity:0;transition:opacity .12s,transform .12s;z-index:2}
+.card:hover .acts,.card:focus-within .acts{opacity:1;transform:translate(-50%,0)}
+.acts button{width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--tp);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.acts button:hover{background:var(--hover)}
+.gap{position:relative;width:26px;display:flex;align-items:center;justify-content:center;margin-top:8px}
+.gbar{position:absolute;top:0;bottom:0;left:11px;width:4px;border-radius:2px;background:var(--accent);opacity:0;transition:opacity .1s}
+.plus{width:22px;height:22px;border-radius:50%;border:1px solid var(--border);background:var(--card);color:var(--accent);font-size:15px;line-height:1;opacity:0;cursor:pointer;padding:0;transition:opacity .12s}
+.gap:hover .plus,.plus:focus-visible{opacity:1}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</helmet>
+<div style="{{rootVars}};width:1280px;height:800px;display:flex;flex-direction:column;background:var(--bg);color:var(--tp);font-family:'Segoe UI',system-ui,sans-serif;position:relative;overflow:hidden">
+
+<header style="height:64px;flex:none;display:flex;align-items:center;gap:12px;padding:0 20px 0 24px;background:var(--bar);border-bottom:1px solid var(--border)">
+<div style="width:36px;height:36px;border-radius:8px;background:var(--accentSoft);color:var(--accent);display:flex;align-items:center;justify-content:center;flex:none"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
+<div style="display:flex;flex-direction:column;min-width:0">
+<span style="font:600 18px/22px Charter,Georgia,serif">Organise pages</span>
+<span style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--tm)">Combined 27-11-2026<sc-if value="{{dirty}}" hint-placeholder-val="{{ false }}"><span title="Unsaved changes" aria-label="Unsaved changes" style="width:7px;height:7px;border-radius:50%;background:var(--accent)"></span></sc-if></span>
+</div>
+<div style="flex:1"></div>
+<sc-if value="{{isB}}" hint-placeholder-val="{{ false }}">
+<button class="tb" onClick="{{insEnd}}" style="border:1px solid var(--border);background:var(--card)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6M9 15h6"/></svg>Add pages…</button>
+<div style="display:flex;align-items:center;gap:8px;margin:0 6px;color:var(--tm)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/></svg><input type="range" min="80" max="220" step="1" value="{{size}}" onInput="{{setSize}}" aria-label="Thumbnail size" style="width:84px;accent-color:var(--accent)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></div>
+<span class="dv"></span>
+</sc-if>
+<sc-if value="{{isB}}" hint-placeholder-val="{{ false }}">
+<button class="tb ib" title="Undo (Ctrl+Z)" aria-label="Undo" disabled="{{noUndo}}" onClick="{{undo}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+<button class="tb ib" title="Redo (Ctrl+Y)" aria-label="Redo" disabled="{{noRedo}}" onClick="{{redo}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+<span class="dv"></span>
+</sc-if>
+<button class="btn" onClick="{{cancel}}">Cancel</button>
+<button class="btn pri" onClick="{{done}}">Done</button>
+</header>
+
+<sc-if value="{{isA}}" hint-placeholder-val="{{ true }}">
+<div style="height:52px;flex:none;display:flex;align-items:center;gap:4px;padding:0 14px;background:var(--bar);border-bottom:1px solid var(--border)">
+<label style="display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border-radius:8px;font-size:13.5px;cursor:pointer;min-width:132px"><input type="checkbox" checked="{{allSel}}" onChange="{{toggleAll}}" style="width:16px;height:16px;accent-color:var(--accent);margin:0">{{selText}}</label>
+<span class="dv"></span>
+<button class="tb" disabled="{{noSel}}" onClick="{{rotL}}" title="Rotate left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Rotate left</button>
+<button class="tb" disabled="{{noSel}}" onClick="{{rotR}}" title="Rotate right"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Rotate right</button>
+<span class="dv"></span>
+<button class="tb" onClick="{{insSel}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6M9 15h6"/></svg>Insert…</button>
+<button class="tb" disabled="{{noSel}}" onClick="{{extract}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>Extract…</button>
+<span class="dv"></span>
+<button class="tb dl" disabled="{{noSel}}" onClick="{{askDel}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>Delete</button>
+<span class="dv"></span>
+<button class="tb ib" title="Undo (Ctrl+Z)" aria-label="Undo" disabled="{{noUndo}}" onClick="{{undo}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+<button class="tb ib" title="Redo (Ctrl+Y)" aria-label="Redo" disabled="{{noRedo}}" onClick="{{redo}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+<div style="flex:1"></div>
+<div title="Thumbnail size (Ctrl + mouse wheel)" style="display:flex;align-items:center;gap:8px;color:var(--tm)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/></svg><input type="range" min="80" max="220" step="1" value="{{size}}" onInput="{{setSize}}" aria-label="Thumbnail size" style="width:110px;accent-color:var(--accent)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></div>
+
+</div>
+</sc-if>
+
+<div onClick="{{bgClick}}" style="flex:1;overflow:auto;padding:28px 32px 110px 20px;display:flex;flex-wrap:wrap;align-content:flex-start;row-gap:18px">
+<sc-for list="{{items}}" as="it" hint-placeholder-count="9">
+<div style="display:flex;align-items:flex-start">
+<div class="gap" style="height:{{boxH}}px" onDragOver="{{it.gOver}}" onDrop="{{drop}}"><span class="gbar" style="{{it.gBar}}"></span><button class="plus" title="Insert pages here" aria-label="Insert pages before page {{it.n}}" onClick="{{it.ins}}">+</button></div>
+<div class="card" draggable="true" style="{{it.cardStyle}}" onClick="{{it.pick}}" onDragStart="{{it.ds}}" onDragOver="{{it.cOver}}" onDrop="{{drop}}" onDragEnd="{{dragEnd}}">
+<div class="pbox" style="position:relative;width:{{boxW}}px;height:{{boxH}}px;display:flex;align-items:center;justify-content:center">
+<div class="paper" style="{{it.paperStyle}}">
+<sc-if value="{{it.photo}}" hint-placeholder-val="{{ false }}"><div style="position:absolute;inset:0;background:#7D8A6C"><div style="position:absolute;left:20%;top:16%;width:42%;height:64%;background:#A0583F;border-radius:2px"></div><div style="position:absolute;left:0;right:0;bottom:0;height:20%;background:#56604B"></div></div></sc-if>
+<sc-if value="{{it.doc}}" hint-placeholder-val="{{ true }}"><div style="padding:12% 11%;display:flex;flex-direction:column;gap:4px"><div style="height:5px;width:{{it.head}}%;align-self:{{it.align}};background:var(--ink2);border-radius:1px"></div><div style="height:4px"></div><sc-for list="{{it.bars}}" as="b" hint-placeholder-count="8"><div style="height:3px;width:{{b.w}}%;background:var(--line);border-radius:1px"></div></sc-for></div></sc-if>
+</div>
+<button class="chk" style="{{it.chkStyle}}" aria-label="Select page {{it.n}}" onClick="{{it.chk}}"><sc-if value="{{it.on}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></sc-if></button>
+<div class="acts">
+<button title="Rotate left" aria-label="Rotate page {{it.n}} left" onClick="{{it.rl}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+<button title="Rotate right" aria-label="Rotate page {{it.n}} right" onClick="{{it.rr}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+<button title="Delete" aria-label="Delete page {{it.n}}" onClick="{{it.del}}" style="color:var(--danger)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></button>
+</div>
+</div>
+<div style="text-align:center;margin-top:8px;font-size:13px;color:var(--ts)">{{it.n}}<span style="color:var(--tm);font-size:12px">{{it.was}}</span></div>
+</div>
+</div>
+</sc-for>
+<div class="gap" style="height:{{boxH}}px" onDragOver="{{endOver}}" onDrop="{{drop}}"><span class="gbar" style="{{endBar}}"></span><button class="plus" title="Insert pages at the end" aria-label="Insert pages at the end" onClick="{{insEnd}}">+</button></div>
+</div>
+
+<sc-if value="{{isB}}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;left:50%;bottom:68px;{{barStyle}};transition:transform .2s cubic-bezier(.2,.8,.2,1),opacity .2s;display:flex;align-items:center;gap:2px;padding:6px;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px var(--shadow)">
+<span style="padding:0 12px;font-size:13.5px;font-weight:600;white-space:nowrap">{{selCount}} selected</span>
+<span class="dv" style="margin:0 4px"></span>
+<button class="tb" onClick="{{rotL}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Rotate left</button>
+<button class="tb" onClick="{{rotR}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Rotate right</button>
+<button class="tb" onClick="{{extract}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>Extract…</button>
+<button class="tb" onClick="{{insSel}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6M9 15h6"/></svg>Insert…</button>
+<button class="tb dl" onClick="{{askDel}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>Delete</button>
+<span class="dv" style="margin:0 4px"></span>
+<button class="tb ib" aria-label="Clear selection" title="Clear selection (Esc)" onClick="{{clearSel}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+</sc-if>
+
+<sc-if value="{{hasToast}}" hint-placeholder-val="{{ false }}">
+<div role="status" style="position:absolute;left:50%;top:{{toastTop}}px;transform:translateX(-50%);padding:10px 16px;border-radius:10px;background:var(--tp);color:var(--bg);font-size:13px;box-shadow:0 8px 24px var(--shadow);white-space:nowrap">{{toast}}</div>
+</sc-if>
+
+<footer style="height:48px;flex:none;display:flex;align-items:center;gap:14px;padding:0 20px;background:var(--bar);border-top:1px solid var(--border);font-size:13px;color:var(--ts)">
+<span style="display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:16px;background:var(--hover);color:var(--tp)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Listening for “Hey Lector”</span>
+<span>Drag to reorder · Ctrl+click adds to selection · Ctrl+A selects all</span>
+<div style="flex:1"></div>
+<span>{{status}}</span>
+
+<button class="btn" style="height:32px;font-weight:500">What can I say?</button>
+</footer>
+
+<sc-if value="{{hasConfirm}}" hint-placeholder-val="{{ false }}">
+<div style="position:absolute;inset:0;background:rgba(10,12,11,.42);display:flex;align-items:center;justify-content:center">
+<div role="dialog" aria-modal="true" style="width:420px;background:var(--card);border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.3);overflow:hidden">
+<div style="padding:24px 24px 18px"><div style="font:600 19px/24px Charter,Georgia,serif;margin-bottom:8px">{{cTitle}}</div><div style="font-size:13.5px;line-height:20px;color:var(--ts)">{{cBody}}</div></div>
+<div style="display:flex;justify-content:flex-end;gap:10px;padding:14px 24px;border-top:1px solid var(--border)"><button class="btn" onClick="{{closeConfirm}}">{{cKeep}}</button><button class="btn dng" onClick="{{cDo}}">{{cBtn}}</button></div>
+</div>
+</div>
+</sc-if>
+</div>
+</template>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","sepia"],"default":"light"},"variant":{"editor":"enum","options":["toolbar","contextual"],"default":"toolbar"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    const kinds = ['photo','form','letter','invoice','text','invoice','memo','text','letter'];
+    this.state = { pages: kinds.map((k, i) => ({ id: 'p' + (i + 1), orig: i + 1, kind: k, rot: 0 })), sel: [], anchor: null, past: [], future: [], size: 122, confirm: null, drag: null, over: null, toast: '' };
+  }
+  commit(pages, sel) {
+    const s = this.state;
+    this.setState({ past: s.past.concat([{ pages: s.pages, sel: s.sel }]), future: [], pages: pages, sel: sel });
+  }
+  say(t) {
+    clearTimeout(this._t);
+    this.setState({ toast: t });
+    this._t = setTimeout(() => this.setState({ toast: '' }), 2600);
+  }
+  rotate(ids, d) {
+    if (!ids.length) return;
+    this.commit(this.state.pages.map(p => ids.includes(p.id) ? Object.assign({}, p, { rot: (p.rot + d + 360) % 360 }) : p), this.state.sel);
+  }
+  pick(id, e) {
+    const s = this.state, ids = s.pages.map(p => p.id);
+    let sel;
+    if (e.shiftKey && s.anchor) {
+      const a = ids.indexOf(s.anchor), b = ids.indexOf(id);
+      sel = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+    } else if (e.ctrlKey || e.metaKey) {
+      sel = s.sel.includes(id) ? s.sel.filter(x => x !== id) : s.sel.concat([id]);
+    } else sel = s.sel.length === 1 && s.sel[0] === id ? [] : [id];
+    this.setState({ sel: sel, anchor: id });
+  }
+  askDel(ids) {
+    if (ids.length >= this.state.pages.length) { this.say('A PDF needs at least one page. Keep one or use Extract instead.'); return; }
+    this.setState({ sel: ids, confirm: 'delete' });
+  }
+  drop() {
+    const s = this.state;
+    if (!s.drag || s.over == null) { this.setState({ drag: null, over: null }); return; }
+    const moving = s.pages.filter(p => s.drag.includes(p.id));
+    let at = 0;
+    s.pages.forEach((p, i) => { if (i < s.over && !s.drag.includes(p.id)) at++; });
+    const rest = s.pages.filter(p => !s.drag.includes(p.id));
+    const next = rest.slice(0, at).concat(moving, rest.slice(at));
+    const changed = next.some((p, i) => p.id !== s.pages[i].id);
+    this.setState({ drag: null, over: null });
+    if (changed) this.commit(next, moving.map(p => p.id));
+  }
+  renderVals() {
+    const s = this.state;
+    const themes = {
+      light: { bg: '#ECE8E1', bar: '#F6F3EE', card: '#FFFDF9', paper: '#FFFFFF', tp: '#161A18', ts: '#4A4F49', tm: '#616560', border: '#D2CCC2', accent: '#3E6259', accentSoft: '#DCE7E2', onAccent: '#FFFFFF', hover: 'rgba(22,26,24,.06)', danger: '#B3261E', shadow: 'rgba(40,30,20,.16)', line: '#CFCAC2', ink2: '#8F8A82' },
+      dark: { bg: '#121513', bar: '#1A1E1C', card: '#232826', paper: '#E9E7E1', tp: '#E7E9E5', ts: '#B8BDB7', tm: '#9AA09A', border: '#3A413D', accent: '#8DC1B1', accentSoft: '#22382F', onAccent: '#0F1F19', hover: 'rgba(255,255,255,.07)', danger: '#F2867C', shadow: 'rgba(0,0,0,.55)', line: '#C4BFB6', ink2: '#7E7A73' },
+      sepia: { bg: '#E6DAC3', bar: '#F1E7D3', card: '#F8F0E0', paper: '#FFFAF0', tp: '#2E2418', ts: '#5A4A36', tm: '#6B5A44', border: '#CDBB9C', accent: '#4C6A5B', accentSoft: '#D9E0CE', onAccent: '#FFFFFF', hover: 'rgba(46,36,24,.07)', danger: '#A3261C', shadow: 'rgba(60,40,10,.2)', line: '#D6CAB4', ink2: '#9A8B74' }
+    };
+    const T = themes[this.props.theme] || themes.light;
+    const isB = this.props.variant === 'contextual';
+    const W = s.size, H = Math.round(s.size * 4 / 3);
+    const L = {
+      form: { h: 55, a: 'center', b: [92, 92, 92, 92, 0, 92, 92, 92, 92, 50] },
+      letter: { h: 38, a: 'flex-start', b: [90, 95, 88, 93, 70, 0, 92, 90, 86, 60] },
+      invoice: { h: 34, a: 'center', b: [45, 45, 0, 95, 95, 95, 95, 0, 40] },
+      text: { h: 60, a: 'center', b: [95, 93, 96, 90, 94, 92, 95, 89, 93, 70] },
+      memo: { h: 26, a: 'center', b: [55, 55, 55, 0, 88, 85, 40] },
+      photo: { h: 0, a: 'center', b: [] }
+    };
+    const n = s.pages.length;
+    const items = s.pages.map((p, i) => {
+      const on = s.sel.includes(p.id);
+      const k = L[p.kind];
+      const sc = p.rot % 180 ? W / H : 1;
+      const moving = s.drag && s.drag.includes(p.id);
+      return {
+        n: i + 1, on: on, photo: p.kind === 'photo', doc: p.kind !== 'photo', head: k.h, align: k.a,
+        bars: k.b.map(w => ({ w: w })),
+        was: p.orig !== i + 1 ? ' · was ' + p.orig : '',
+        cardStyle: moving ? 'opacity:.35' : '',
+        chkStyle: on ? 'opacity:1;background:var(--accent);border-color:var(--accent)' : '',
+        paperStyle: 'position:relative;overflow:hidden;width:' + W + 'px;height:' + H + 'px;background:var(--paper);border-radius:2px;box-shadow:0 1px 3px var(--shadow);transition:transform .22s cubic-bezier(.2,.8,.2,1),box-shadow .15s;transform:rotate(' + p.rot + 'deg) scale(' + sc + ')' + (on ? ';outline:2px solid var(--accent);outline-offset:3px' : ''),
+        gBar: s.over === i && s.drag ? 'opacity:1' : '',
+        pick: (e) => { e.stopPropagation(); this.pick(p.id, e); },
+        chk: (e) => { e.stopPropagation(); this.setState({ sel: on ? s.sel.filter(x => x !== p.id) : s.sel.concat([p.id]), anchor: p.id }); },
+        rl: (e) => { e.stopPropagation(); this.rotate([p.id], -90); },
+        rr: (e) => { e.stopPropagation(); this.rotate([p.id], 90); },
+        del: (e) => { e.stopPropagation(); this.askDel([p.id]); },
+        ins: (e) => { e.stopPropagation(); this.say('Opens Insert pages with “Before page ' + (i + 1) + '” already chosen'); },
+        ds: (e) => { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', p.id); } catch (x) {} this.setState({ drag: on ? s.sel.slice() : [p.id] }); },
+        gOver: (e) => { e.preventDefault(); if (s.over !== i) this.setState({ over: i }); },
+        cOver: (e) => { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); const o = e.clientX < r.left + r.width / 2 ? i : i + 1; if (s.over !== o) this.setState({ over: o }); }
+      };
+    });
+    const k = s.sel.length;
+    const c = s.confirm;
+    return {
+      rootVars: Object.keys(T).map(x => '--' + x + ':' + T[x]).join(';'),
+      isA: !isB, isB: isB, items: items, boxW: W, boxH: H, size: s.size,
+      dirty: s.past.length > 0, noUndo: !s.past.length, noRedo: !s.future.length, noSel: !k,
+      allSel: n > 0 && k === n, selCount: k,
+      selText: k ? k + ' of ' + n + ' selected' : 'Select all',
+      status: n + ' pages · ' + (s.past.length ? s.past.length + ' unsaved change' + (s.past.length > 1 ? 's' : '') : 'no changes'),
+      barStyle: k ? 'transform:translate(-50%,0);opacity:1;pointer-events:auto' : 'transform:translate(-50%,16px);opacity:0;pointer-events:none',
+      endBar: s.over === n && s.drag ? 'opacity:1' : '',
+      hasToast: !!s.toast, toast: s.toast, toastTop: isB ? 84 : 136,
+      hasConfirm: !!c,
+      cTitle: c === 'delete' ? 'Delete ' + k + ' page' + (k > 1 ? 's' : '') + '?' : 'Discard your changes?',
+      cBody: c === 'delete' ? 'The selected page' + (k > 1 ? 's are' : ' is') + ' removed from this document. You can undo this with Ctrl+Z.' : 'You made ' + s.past.length + ' change' + (s.past.length > 1 ? 's' : '') + ' to the pages. Leaving now throws them away.',
+      cBtn: c === 'delete' ? 'Delete' : 'Discard changes',
+      cKeep: c === 'delete' ? 'Cancel' : 'Keep editing',
+      setSize: (e) => this.setState({ size: Number(e.target.value) }),
+      toggleAll: () => this.setState({ sel: k === n ? [] : s.pages.map(p => p.id) }),
+      clearSel: () => this.setState({ sel: [] }),
+      bgClick: (e) => { if (e.target === e.currentTarget) this.setState({ sel: [] }); },
+      rotL: () => this.rotate(s.sel, -90),
+      rotR: () => this.rotate(s.sel, 90),
+      askDel: () => this.askDel(s.sel),
+      extract: () => this.say('Opens Extract pages for ' + k + ' page' + (k > 1 ? 's' : '') + ' (asks where to save)'),
+      insSel: () => this.say(k ? 'Opens Insert pages with “After page ' + (s.pages.findIndex(p => p.id === s.sel[s.sel.length - 1]) + 1) + '” chosen' : 'Opens Insert pages with “At the end” chosen'),
+      insEnd: () => this.say('Opens Insert pages with “At the end” chosen'),
+      endOver: (e) => { e.preventDefault(); if (s.over !== n) this.setState({ over: n }); },
+      drop: (e) => { e.preventDefault(); this.drop(); },
+      dragEnd: () => this.setState({ drag: null, over: null }),
+      undo: () => { if (!s.past.length) return; const prev = s.past[s.past.length - 1]; this.setState({ past: s.past.slice(0, -1), future: [{ pages: s.pages, sel: s.sel }].concat(s.future), pages: prev.pages, sel: prev.sel }); },
+      redo: () => { if (!s.future.length) return; const nx = s.future[0]; this.setState({ future: s.future.slice(1), past: s.past.concat([{ pages: s.pages, sel: s.sel }]), pages: nx.pages, sel: nx.sel }); },
+      cancel: () => { if (s.past.length) this.setState({ confirm: 'discard' }); else this.say('Back to where you opened it from. Nothing changed.'); },
+      done: () => this.say(s.past.length ? 'Back to the reader. Changes applied, not saved yet (● beside the title).' : 'Back to the reader. Nothing changed.'),
+      closeConfirm: () => this.setState({ confirm: null }),
+      cDo: () => {
+        if (c === 'delete') { this.setState({ confirm: null }); this.commit(s.pages.filter(p => !s.sel.includes(p.id)), []); }
+        else { this.setState({ confirm: null, pages: s.past[0].pages, sel: [], past: [], future: [] }); this.say('Changes discarded. Back to where you opened it from.'); }
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

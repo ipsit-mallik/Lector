@@ -17,14 +17,14 @@
 // predicted from the draft that didn't happen).
 "use strict";
 
-const ORGANISE_HINT = "Drag to reorder · Ctrl+←/→ moves the selection · Ctrl+A selects all";
+const ORGANISE_HINT = "Drag to reorder · Ctrl+click adds to selection · Ctrl+A selects all";
 const ORGANISE_NEEDS_SELECTION = "Select pages first";
 // How long a toast with a file's buttons (Open, Show in folder) stays up.
 const ORGANISE_FILE_TOAST_MS = 8000;
 // Applying failed in a way Python couldn't put in words (the bridge itself).
 const ORGANISE_APPLY_FAILED = "Couldn't apply the page changes. The PDF is as it was; your changes are still here.";
 const ORGANISE_REASONS = {
-  every_page: "A PDF needs at least one page. Leave one unselected.",
+  every_page: "A PDF needs at least one page. Keep one or use Extract instead.",
 };
 // What a refused or different answer says, by action.
 const ORGANISE_VERBS = { move: "move", shift: "move", rotate: "rotate", delete: "delete", insert: "insert" };
@@ -37,7 +37,8 @@ const organiseDoneBtn = document.getElementById("organiseDoneBtn");
 const organiseCancelBtn = document.getElementById("organiseCancelBtn");
 const organiseDeleteBtn = document.getElementById("organiseDeleteBtn");
 const organiseSelectionText = document.getElementById("organiseSelectionText");
-const organiseSelectAllBtn = document.getElementById("organiseSelectAllBtn");
+const organiseSelectAll = document.getElementById("organiseSelectAll");
+const organiseUnsavedDot = document.getElementById("organiseUnsavedDot");
 const organiseCount = document.getElementById("organiseCount");
 const organiseNeedsSelection = [...organiseView.querySelectorAll("[data-needs-selection]")];
 
@@ -121,13 +122,21 @@ function clearOrganisePlaceholder({ hide = false } = {}) {
   }
 }
 
+// Each thumbnail is drawn once, its longer side as tall as the largest
+// thumbnail's box on this screen; every smaller size is that image scaled
+// down by CSS (organise-size.js). The largest is what the preferences gave
+// (settings.ORGANISE_THUMB_SIZE_MAX), so the images follow it if it changes.
+function organiseThumbLongEdge() {
+  return Math.round(organiseSize.limits().max * ORGANISE_BOX_RATIO * (window.devicePixelRatio || 1));
+}
+
 const organiseGrid = createOrganiseGrid({
   grid: document.getElementById("organiseGrid"),
   scroller: document.getElementById("organiseScroll"),
   insertionBar: document.getElementById("organiseInsertion"),
   thumbnail: (page, turn) => {
     const painted = OrganiseTiming.thumbRequested();
-    return callApi("organise_thumbnail", page.source, page.index, Math.round(120 * devicePixelRatio), turn)
+    return callApi("organise_thumbnail", page.source, page.index, organiseThumbLongEdge(), turn)
       .finally(painted);
   },
   onMove: ({ kind, at, ...args }) => {
@@ -136,6 +145,10 @@ const organiseGrid = createOrganiseGrid({
   },
   onSelectionChange: () => updateOrganiseChrome(),
   onDelete: () => organiseDelete(),
+  // A page's own mini bar: that page alone, the selection left as it is.
+  onPageAction: (action, position) => organisePageAction(action, position),
+  // The "+" between pages: Insert pages with that gap already chosen.
+  onInsertAt: (gap) => organiseInsert({ gap }),
   onRendered: () => {
     OrganiseTiming.mark("render");
     OrganiseTiming.changed();
@@ -143,29 +156,54 @@ const organiseGrid = createOrganiseGrid({
   onSettled: () => OrganiseTiming.mark("settled"),
 });
 
+const organiseSize = createOrganiseSize({
+  grid: document.getElementById("organiseGrid"),
+  scroller: document.getElementById("organiseScroll"),
+  input: document.getElementById("organiseThumbSize"),
+  anchor: () => organiseGrid.anchorCell(),
+  onResized: () => organiseGrid.resized(),
+  save: (size) => {
+    callApi("set_organise_thumb_size", size).catch((err) => console.error("organise: storing the thumbnail size", err));
+  },
+});
+
+// Ctrl + mouse wheel while Organise is open (reading-zoom.js sends it here
+// rather than to the reader's zoom): over the grid it sizes the thumbnails;
+// anywhere else in the view it does nothing.
+function organiseWheelSize(ev) {
+  const scroller = document.getElementById("organiseScroll");
+  if (scroller.contains(ev.target)) organiseSize.wheel(ev.deltaY);
+}
+
 function organisePlural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-// Undo and Redo, the action bar's enabled states, the selection line and
-// the footer's count.
+// The toolbar's states (Select all and its count, the buttons that need a
+// selection, Undo and Redo), the header's unsaved dot and the footer's count.
 function updateOrganiseChrome() {
   const total = organiseGrid.pageCount();
   const chosen = organiseGrid.selectedPositions().length;
-  const pagesText = organisePlural(total, "page", "pages");
-  organiseSelectionText.textContent = chosen ? `${chosen} of ${total} selected` : pagesText;
-  organiseSelectAllBtn.textContent = organiseGrid.allSelected() ? "Select none" : "Select all";
+  organiseSelectionText.textContent = chosen ? `${chosen} of ${total} selected` : "Select all";
+  organiseSelectAll.checked = organiseGrid.allSelected();
   for (const button of organiseNeedsSelection) {
     button.setAttribute("aria-disabled", String(!chosen));
-    button.title = chosen ? "" : ORGANISE_NEEDS_SELECTION;
+    button.title = chosen ? button.dataset.title || "" : ORGANISE_NEEDS_SELECTION;
   }
   const counts = OrganisePlan.counts(organiseHistory);
   setOrganiseHistoryButton(organiseUndoBtn, counts.can_undo, "Undo  (Ctrl+Z)", "Nothing to undo");
   setOrganiseHistoryButton(organiseRedoBtn, counts.can_redo, "Redo  (Ctrl+Y)", "Nothing to redo");
   const changes = counts.steps;
-  organiseCount.textContent = changes
-    ? `${pagesText} · ${organisePlural(changes, "change", "changes")}`
-    : pagesText;
+  const changesText = changes ? organisePlural(changes, "unsaved change", "unsaved changes") : "no changes";
+  organiseCount.textContent = `${organisePlural(total, "page", "pages")} · ${changesText}`;
+  // The reader's dot (reading-chrome.js), here for the draft as well: shown
+  // while the draft has changes, or the document already had unsaved ones.
+  const docDirty = typeof state === "object" && state !== null && Boolean(state.is_dirty);
+  const unsaved = changes > 0 || docDirty;
+  organiseUnsavedDot.classList.toggle("is-shown", unsaved);
+  organiseUnsavedDot.setAttribute("aria-hidden", String(!unsaved));
+  if (unsaved) organiseUnsavedDot.dataset.tooltip = "Unsaved changes";
+  else delete organiseUnsavedDot.dataset.tooltip;
 }
 
 function setOrganiseHistoryButton(button, enabled, title, emptyTitle) {
@@ -192,7 +230,10 @@ async function openOrganise() {
     clearOrganisePlaceholder({ hide: !organiseOpen });
     return false;
   }
-  const view = await callApi("organise_begin");
+  const [view, prefs] = await Promise.all([
+    callApi("organise_begin"),
+    callApi("get_reading_preferences").catch(() => null),
+  ]);
   if (!view.ok) {
     clearOrganisePlaceholder({ hide: true });
     showToast(view.message);
@@ -208,6 +249,10 @@ async function openOrganise() {
   organiseView.hidden = false;
   document.querySelector(".reading-view").classList.add("is-organising");
   organiseCount.hidden = false;
+  if (prefs && Number.isFinite(prefs.organise_thumb_size)) {
+    organiseSize.restore(prefs.organise_thumb_size, prefs.organise_thumb_size_min, prefs.organise_thumb_size_max);
+  }
+  organiseGrid.forgetMoves();
   showOrganiseDraft(view);
   organiseGrid.focusPosition(Math.min(view.page_index || 0, view.pages.length - 1));
   return true;
@@ -232,8 +277,9 @@ function closeOrganiseView({ keepOnScreen = false } = {}) {
 // file's page `count`) or `delete` (from its confirmation). Shown at once,
 // from the page's own copy of the draft, then sent to Python. Returns `{ok,
 // changed, selection}`; a refusal the page can already see says why and
-// sends nothing. A move offers Undo.
-function organiseAct(kind, args) {
+// sends nothing. A move offers Undo. With `keepSelection` (a page's own mini
+// bar) the selection stays as it was rather than becoming the pages acted on.
+function organiseAct(kind, args, { keepSelection = false } = {}) {
   if (!organiseOpen || isPageChangeBusy()) return null;
   let predicted;
   try {
@@ -249,8 +295,8 @@ function organiseAct(kind, args) {
   const { selection } = predicted;
   const moving = kind === "move" || kind === "shift";
   organiseGrid.render(predicted.plan, {
-    selection,
-    focus: selection.length ? selection[0] : undefined,
+    selection: keepSelection ? undefined : selection,
+    focus: !keepSelection && selection.length ? selection[0] : undefined,
     lead: moving ? selection : [],
     rotated: kind === "rotate" ? selection : [],
   });
@@ -368,8 +414,25 @@ function organiseRotate(degrees) {
 // Delete (the button, the Delete key): always asks first, unless it would
 // leave no page at all, which is refused before the question. Deleting is
 // one step of the draft, which Organise's Undo (or the toast's) takes back.
-async function organiseDelete() {
-  const positions = organiseGrid.selectedPositions();
+function organiseDelete() {
+  return organiseDeletePositions(organiseGrid.selectedPositions(), { selection: true });
+}
+
+// A page's own mini bar: rotate or delete that page alone, whatever is
+// selected (the selection is left as it was).
+function organisePageAction(action, position) {
+  if (!organiseOpen) return;
+  if (action === "rotate-left" || action === "rotate-right") {
+    OrganiseTiming.input("rotate", 1);
+    organiseAct("rotate", { positions: [position], degrees: action === "rotate-left" ? -90 : 90 }, { keepSelection: true });
+  } else if (action === "delete") {
+    organiseDeletePositions([position], { selection: false });
+  }
+}
+
+// `selection`: these are the selected pages (the toolbar, the Delete key),
+// not one page's own Delete, which leaves the rest of the selection alone.
+async function organiseDeletePositions(positions, { selection }) {
   if (!organiseOpen || !positions.length || isPageChangeBusy() || OrganiseDeleteDialog.isOpen()) return;
   if (positions.length === organiseGrid.pageCount()) {
     showToast(ORGANISE_REASONS.every_page);
@@ -377,14 +440,14 @@ async function organiseDelete() {
   }
   const confirmed = await OrganiseDeleteDialog.open({
     pages: positions.map((position) => organiseGrid.pageView(position)),
-    docName: organiseHooks.title(),
+    selection,
   });
   if (!confirmed) {
     organiseGrid.focusCurrent();
     return;
   }
   OrganiseTiming.input("delete", positions.length);
-  const view = organiseAct("delete", { positions });
+  const view = organiseAct("delete", { positions }, { keepSelection: !selection });
   // Focus where the deleted pages were: the page now in the first one's place.
   if (view && view.ok) organiseGrid.focusPosition(Math.min(positions[0], organiseGrid.pageCount() - 1));
   if (view && view.ok && view.changed) {
@@ -469,8 +532,9 @@ let organiseInserting = false;
 
 // Insert… (always available): a file, then where its pages go, then every
 // page of it is put in as one step of the draft, selected and scrolled to,
-// each with the "New" pill until Done.
-async function organiseInsert() {
+// each with the "New" pill until Done. From the "+" between two pages,
+// `gap` is that place, already chosen.
+async function organiseInsert({ gap = null } = {}) {
   if (!organiseOpen || organiseInserting || isPageChangeBusy()) return;
   organiseInserting = true;
   try {
@@ -484,6 +548,7 @@ async function organiseInsert() {
       source,
       positions: organiseGrid.selectedPositions(),
       total: organiseGrid.pageCount(),
+      preset: gap,
       choose: chooseInsertSource,
       forget: forgetInsertSource,
     });
@@ -582,7 +647,7 @@ async function finishOrganise() {
 
 // Cancel (and Esc, and the spoken "cancel"): back to reading without
 // applying anything. With no changes it just leaves; with changes it asks
-// first ("Discard page changes?"), and Keep editing returns to the grid as it
+// first ("Discard your changes?"), and Keep editing returns to the grid as it
 // was. Discarding drops the draft: no snapshot, no busy card, and the reader
 // is exactly as it was before Organise opened.
 async function cancelOrganise() {
@@ -649,7 +714,26 @@ function handleOrganiseKey(ev) {
     organiseUndo();
     return true;
   }
+  // A control keeps the keys it uses itself: the Select all box its Space,
+  // the size slider its arrows, Home, End and Page Up/Down, a button its
+  // Space and Enter. Every other key (Delete, Ctrl+arrows) still works the
+  // grid, wherever a click left the focus.
+  if (organiseControlKeepsKey(ev)) return false;
   return organiseGrid.handleKey(ev);
+}
+
+const ORGANISE_SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
+function organiseControlKeepsKey(ev) {
+  const target = ev.target;
+  if (!target || !target.tagName) return false;
+  const tag = target.tagName;
+  const type = String(target.type || "").toLowerCase();
+  if (tag === "INPUT" && type === "range") return ORGANISE_SLIDER_KEYS.has(ev.key) && !(ev.ctrlKey || ev.metaKey);
+  if (tag === "INPUT" && type === "checkbox") return ev.key === " ";
+  if (tag === "INPUT") return true; // a text field types its own keys
+  if (tag === "BUTTON") return ev.key === " " || ev.key === "Enter";
+  return false;
 }
 
 document.addEventListener("keydown", (ev) => {
@@ -677,7 +761,10 @@ onOrganiseButton(organiseUndoBtn, () => organiseUndo());
 onOrganiseButton(organiseRedoBtn, () => organiseRedo());
 organiseDoneBtn.addEventListener("click", () => finishOrganise());
 organiseCancelBtn.addEventListener("click", () => cancelOrganise());
-organiseSelectAllBtn.addEventListener("click", () => {
+// Select all: ticked only when every page is; a click with only some
+// selected selects them all, with all of them selected none.
+organiseSelectAll.addEventListener("click", () => {
   if (organiseGrid.allSelected()) organiseGrid.selectNone();
   else organiseGrid.selectAll();
+  organiseSelectAll.checked = organiseGrid.allSelected();
 });

@@ -96,6 +96,45 @@ const OrganisePlan = (() => {
     throw new OrganisePlanError("bad_positions");
   }
 
+  // The document's own pages that were moved, as key -> the page number each
+  // had when Organise opened ("· was 4"). Moved means outside the longest
+  // run of pages still in their original order, which is the fewest pages
+  // that explain the order: a delete or an insert moves none, and moving one
+  // page moves that page only. Where two runs are as long (a page swapped
+  // with its neighbour), the one keeping `prefer` (the pages of the latest
+  // move) out of it wins, so those are the ones labelled. A weighted longest
+  // increasing run over the original indices, with a Fenwick tree: n log n.
+  function movedOriginals(plan, prefer = new Set()) {
+    const docs = plan.filter((page) => page.source === ORGANISE_DOC_SOURCE);
+    if (!docs.length) return new Map();
+    const size = Math.max(...docs.map((page) => page.index)) + 1;
+    const unit = docs.length + 1; // one page more always outweighs any preference
+    const tree = new Array(size + 1).fill(null); // best run ending below an index
+    const prev = new Array(docs.length).fill(-1);
+    const scores = new Array(docs.length).fill(0);
+    const bestBelow = (index) => {
+      let best = null;
+      for (let i = index; i > 0; i -= i & -i) if (tree[i] && (!best || tree[i].score > best.score)) best = tree[i];
+      return best;
+    };
+    const record = (index, entry) => {
+      for (let i = index; i <= size; i += i & -i) if (!tree[i] || entry.score > tree[i].score) tree[i] = entry;
+    };
+    docs.forEach((page, k) => {
+      const before = bestBelow(page.index);
+      scores[k] = (before ? before.score : 0) + unit + (prefer.has(page.key) ? 0 : 1);
+      prev[k] = before ? before.at : -1;
+      record(page.index + 1, { score: scores[k], at: k });
+    });
+    let end = 0;
+    scores.forEach((score, k) => { if (score > scores[end]) end = k; });
+    const kept = new Set();
+    for (let k = end; k >= 0; k = prev[k]) kept.add(k);
+    const moved = new Map();
+    docs.forEach((page, k) => { if (!kept.has(k)) moved.set(page.key, page.index + 1); });
+    return moved;
+  }
+
   function samePlan(a, b) {
     return a.length === b.length && a.every((page, i) => page.key === b[i].key && page.turn === b[i].turn);
   }
@@ -134,5 +173,5 @@ const OrganisePlan = (() => {
     can_redo: h.at < h.plans.length - 1 || h.moreRedo,
   });
 
-  return { apply, samePlan, history, current, push, undo, redo, counts };
+  return { apply, samePlan, movedOriginals, history, current, push, undo, redo, counts };
 })();

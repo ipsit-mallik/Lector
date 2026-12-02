@@ -7,14 +7,25 @@
 "use strict";
 
 const OrganiseInsertPlaces = (() => {
-  // The control's columns, widest first: one row, then 2×2, then one column
-  // as a last resort (only if even two labels side by side would clip).
-  const COLUMN_STEPS = [4, 2, 1];
+  // The control's columns, widest first: one row, then rows of equal length
+  // (2×2 for four places), then one column. Rows are never uneven, so three
+  // places (Insert opened from a "+") that don't fit in one row go straight
+  // to one column, not 2 + 1; four go to one column only if even two labels
+  // side by side would clip.
+  const COLUMN_STEPS = [4, 3, 2];
 
   // `positions`: the selection, 0-based, in any order. `total`: pages in the
   // draft. Each place has its `gap` (how many pages come before the new ones).
-  function places(positions, total) {
+  // `preset`: the gap of the "+" between two pages that opened the dialog,
+  // if one did: then the places are the start, that gap ("Before page N",
+  // value "here") and the end, whatever is selected.
+  function places(positions, total, preset = null) {
     const list = [{ value: "start", label: "At the start", gap: 0 }];
+    if (preset !== null && preset !== undefined) {
+      if (preset > 0 && preset < total) list.push({ value: "here", label: `Before page ${preset + 1}`, gap: preset });
+      list.push({ value: "end", label: "At the end", gap: total });
+      return list;
+    }
     if (positions.length) {
       const first = Math.min(...positions);
       const last = Math.max(...positions);
@@ -25,7 +36,13 @@ const OrganiseInsertPlaces = (() => {
     return list;
   }
 
-  function defaultPlace(positions) {
+  // The place chosen when the dialog opens: the "+"'s gap when it came from
+  // one, else after the selection, else the end.
+  function defaultPlace(positions, { preset = null, total = 0 } = {}) {
+    if (preset !== null && preset !== undefined) {
+      if (preset <= 0) return "start";
+      return preset >= total ? "end" : "here";
+    }
     return positions.length ? "after" : "end";
   }
 
@@ -61,7 +78,8 @@ const OrganiseInsertPlaces = (() => {
   // `padX`: a segment's own horizontal padding and border.
   function columns(labelWidths, trackWidth, gap, padX) {
     const widest = Math.max(...labelWidths);
-    const steps = COLUMN_STEPS.filter((n) => n <= labelWidths.length && n > 1);
+    const count = labelWidths.length;
+    const steps = COLUMN_STEPS.filter((n) => n <= count && count % n === 0);
     const fits = steps.find((n) => (trackWidth - gap * (n - 1)) / n - padX >= widest);
     return fits || 1;
   }
