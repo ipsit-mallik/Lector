@@ -604,12 +604,14 @@ class BridgeTests(TempDirTestCase):
         self.assertIn("lector:ocr", self.window.evaluate_js.call_args[0][0])
         self.assertGreater(len(self.api.get_page_chars(1)["chars"]), 10)
 
-    def test_finished_page_widens_the_voice_vocabulary(self):
+    def test_finished_page_widens_the_markup_vocabulary(self):
+        # Page words are listened for only in the markup pass, never in the
+        # command grammar (VoiceEngine._markup_pass).
         self.api.update_voice_viewport([{"page_index": 1, "y0": 0, "y1": 300}])
         self.api.ocr_page(1)
         self._finish_submitted()
-        vocabulary = self.api._voice.set_vocabulary.call_args[0][0]
-        self.assertIn("recommended", vocabulary)
+        self.assertIn("recommended", self.api._voice.set_markup_vocabulary.call_args[0][0])
+        self.assertNotIn("recommended", self.api._voice.set_vocabulary.call_args[0][0])
 
     def test_voice_highlight_before_the_text_is_read_starts_reading_it(self):
         self.api.start_listening([{"page_index": 1, "y0": 0, "y1": 300}])

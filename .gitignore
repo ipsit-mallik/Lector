@@ -17,10 +17,21 @@ Thumbs.db
 # Run: python scripts/fetch_vosk_model.py
 assets/vosk_model/*
 !assets/vosk_model/.gitkeep
+# The small model, for eval comparisons only (--model small); never bundled.
+assets/vosk_model_small/
+# Staging folders the fetch script swaps through; only left by a killed run.
+assets/.vosk_model*.unzip/
+assets/.vosk_model*.new/
+assets/.vosk_model*.old/
 
 # Offline VAD model (~2 MB) - fetched, not committed.
 # Run: python scripts/fetch_vad_model.py
 assets/silero_vad.onnx
+
+# Voice accuracy test sets, one folder each: ipsit/ (the developer's own
+# voice, recorded by scripts/record_voice_testset.py) and any other set beside
+# it, with their sample PDFs and eval results.
+tests/voice_testset/
 
 # Tesseract English language data (~4 MB) - fetched, not committed.
 # Run: python scripts/fetch_tessdata.py

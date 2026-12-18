@@ -95,6 +95,11 @@ The user can read a PDF for a full session hands-free, using only voice, without
 - **Licensing:** MIT for original project code. The PySide6/Qt dependency is LGPL, so packaging must ship Qt as dynamically-linked shared libraries (not statically compiled into the executable) to remain compliant. (Not formal legal advice — standard defensible practice for this situation.)
 - **Platform:** Windows + Mac desktop only for v1. No Linux, no mobile, no web.
 
+## Privacy
+
+- **Audio never leaves the computer and is never saved.** What the microphone captures is held in memory only, for as long as it takes to recognise a command (at most the last half second while waiting, a few seconds while listening), and is never written to disk, logged, or sent anywhere.
+- **When the microphone is on.** With push-to-talk on, the microphone stays open while a Lector window is in front, so the start of a command isn't cut off; it closes when Lector loses the focus, is minimised, or push-to-talk is turned off. With "Hey Lector" on, it stays open to hear the phrase. Otherwise it is open only while a command is being said. The operating system's microphone-in-use indicator shows it whenever it is open, and the voice status's tooltip (the sidebar voice box, the reader's mic pill) says so in plain words.
+
 ## Naming
 
 Mockups currently use "Lector" as a working name (it was auto-filled by the design-generation tool during iteration, not a deliberate choice yet). Not finalized — revisit before any public release or portfolio posting, including a basic trademark-conflict check.

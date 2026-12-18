@@ -116,6 +116,10 @@ def main(args: list[str] | None = None) -> None:
     # `Api.handle_window_closing` and docs/ARCHITECTURE.md's "Voice context
     # router" notes on why this can't just check-and-block synchronously.
     window.events.closing += api.handle_window_closing
+    # Minimising closes the microphone's standby (push-to-talk's pre-roll).
+    # The page reports blur too; this covers a minimise that skips it. The
+    # page reports focus again when the window comes back.
+    window.events.minimized += lambda: api.set_voice_focus(False)
     # Dropping a PDF anywhere on the window opens it (Milestone 8.12). pywebview
     # forgets DOM bindings on every navigation, and Lector navigates between
     # Home, Settings and Reading, so this is rebound on each page load.

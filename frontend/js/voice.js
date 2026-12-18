@@ -86,6 +86,49 @@ function dialogIsOpen() {
   return Boolean(document.querySelector(".dialog-scrim:not([hidden]):not(.voice-dialog)"));
 }
 
+// The resting tooltip on the Reading mic pill and the Home/Settings voice box:
+// when the microphone is open, and what happens to its audio (docs/PRD.md §
+// Privacy). With push-to-talk on it stays open while Lector is in front, so a
+// hold can start with the half second before Space went down; with the wake
+// phrase on it stays open to hear it. Windows shows it as in use either way.
+const AUDIO_KEPT_NOTE = "Audio stays in memory and is never saved.";
+
+function micPrivacyNote(wake, pushToTalk) {
+  if (wake && pushToTalk) {
+    return "The microphone stays on while Lector is in front, and to hear “Hey Lector”, "
+      + `so Windows shows it in use. ${AUDIO_KEPT_NOTE}`;
+  }
+  if (wake) {
+    return `The microphone stays on to hear “Hey Lector”, so Windows shows it in use. ${AUDIO_KEPT_NOTE}`;
+  }
+  if (pushToTalk) {
+    return "While Lector is in front, the microphone stays on so the start of what you say "
+      + `isn't cut off. Windows shows it in use. ${AUDIO_KEPT_NOTE}`;
+  }
+  return "";
+}
+
+// Whether this window is in front: focused and not minimised.
+function windowInFront() {
+  return document.hasFocus() && document.visibilityState === "visible";
+}
+
+// Tell Python whenever that changes, and once now. Python keeps the
+// microphone open for push-to-talk's pre-roll only while it is true
+// (`VoiceController.set_voice_focus`). Every event is sent, even a repeat:
+// Python also hears a minimise from the window itself, so the last value sent
+// from here can be stale, and a restore must not be swallowed as "no change".
+// Each report is stamped with when it was seen, on a clock that keeps rising
+// across page loads: the calls run on separate threads in Python and can
+// arrive out of order, and Python drops any report older than one it applied.
+function trackWindowFocus(send) {
+  const report = () => send(windowInFront(), performance.timeOrigin + performance.now());
+  window.addEventListener("focus", report);
+  window.addEventListener("blur", report);
+  document.addEventListener("visibilitychange", report);
+  report();
+}
+
 // One queue for every scope's bridge calls, not one per scope: scopes nest
 // (dictation sits on top of the "What can I say?" panel), and closing the panel
 // while dictating pops dictation first and then the panel. Separate queues
@@ -259,6 +302,10 @@ function initVoice(onState, getViewport = () => []) {
       // reason to take voice away from someone who has it.
     })
     .finally(askStatus);
+
+  trackWindowFocus((inFront, stamp) =>
+    callApi("set_voice_focus", inFront, stamp).catch((err) => console.error("Could not report window focus:", err)),
+  );
 
   // Partial and final results arriving from Python's worker thread.
   window.addEventListener("lector:voice", (ev) => {

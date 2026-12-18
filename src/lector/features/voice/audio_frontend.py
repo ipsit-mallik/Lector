@@ -1,23 +1,21 @@
-"""Audio preprocessing for the capture path: gain normalization, basic
-spectral noise suppression, and VAD-based endpointing - applied to every
-chunk before it reaches Vosk's recognizer (`engine.py`).
+"""Voice-activity detection for the capture path (`engine.py`).
 
-Milestone 8.2. Three stages, run in order by `AudioFrontend.process()`:
+Milestone 8.2 added this as a three-stage front-end - spectral noise
+suppression, per-chunk gain normalization, then VAD - whose output replaced
+the audio Vosk recognized. The first two stages were removed after measuring
+them (`scripts/eval_voice.py`, see CHANGELOG.md): subtracting a noise floor
+seeded from whatever the first chunk held, and rescaling every 125 ms by up
+to 8x, distorted exactly the features and the online level adaptation Vosk
+relies on, and recognition was better without either. Vosk now hears the
+captured bytes unchanged.
 
-1. **Noise suppression** - spectral subtraction against a noise floor
-   estimated continuously from the incoming audio itself. There is no
-   calibration step: neither a push-to-talk hold nor a post-wake command
-   window guarantees a leading stretch of silence to measure the room from,
-   so the floor has to be tracked as audio arrives rather than measured once
-   up front.
-2. **Gain normalization** - scales the (now-cleaned) signal toward a target
-   loudness, so a reader speaking quietly or holding the microphone close
-   both land in the range Vosk was trained on, instead of a level that
-   depends on hardware and distance.
-3. **Voice-activity detection** - Silero VAD, run over the processed audio,
-   answers "is this chunk speech" per `VAD_WINDOW_SAMPLES`. `engine.py` uses
-   this to close the post-wake command window on trailing silence rather than
-   always waiting out the full `wake.COMMAND_WINDOW_SECONDS`.
+What is left is the one stage whose answer is used:
+
+* **Voice-activity detection** - Silero VAD answers "is this chunk speech"
+  per `VAD_WINDOW_SAMPLES`, on its own float copy of the chunk at its
+  captured level. `engine.py` uses it only to close the post-wake command
+  window on trailing silence rather than always waiting out the full
+  `wake.COMMAND_WINDOW_SECONDS`.
 
 Deliberately does not depend on the `silero-vad` PyPI package, which pulls in
 `torch` and `torchaudio` - hundreds of MB - for what is, at inference time, a
@@ -48,48 +46,10 @@ VAD_CONTEXT_SAMPLES = 64
 VAD_STATE_SHAPE = (2, 1, 128)
 VAD_DEFAULT_THRESHOLD = 0.5
 
-# Target RMS (float32 samples, [-1, 1]) that gain normalization aims for, and
-# the cap on how far it may amplify a chunk.
-TARGET_RMS = 0.15
-MAX_GAIN = 8.0
-
-# Spectral-subtraction tuning. NOISE_RISE_RATE is how fast the tracked noise
-# floor is allowed to climb when a frame looks louder than the current
-# estimate - slow, so a burst of speech is not immediately absorbed into
-# "this is just noise now" (silence, by contrast, is allowed to lower the
-# floor immediately - see `AudioFrontend.suppress_noise`). SPECTRAL_FLOOR
-# keeps a small fraction of the original signal rather than subtracting to
-# exact zero, which is what avoids the "musical noise" artefact classic
-# spectral subtraction is known for.
-NOISE_RISE_RATE = 0.1
-NOISE_SUBTRACTION_FACTOR = 1.5
-SPECTRAL_FLOOR = 0.05
-
-
 def _pcm16_to_float(chunk: bytes) -> np.ndarray:
     """Raw little-endian int16 PCM bytes -> float32 samples in [-1, 1]."""
     ints = np.frombuffer(chunk, dtype="<i2")
     return ints.astype(np.float32) / 32768.0
-
-
-def _float_to_pcm16(samples: np.ndarray) -> bytes:
-    clamped = np.clip(samples, -1.0, 1.0)
-    return (clamped * 32767.0).astype("<i2").tobytes()
-
-
-def normalize_gain(samples: np.ndarray, target_rms: float = TARGET_RMS,
-                    max_gain: float = MAX_GAIN) -> np.ndarray:
-    """Scale `samples` toward `target_rms`, clamped both ways: never
-    amplified past `max_gain` (so near-silence is not turned into audible
-    hiss) and never pushed past [-1, 1] (so loud speech is not clipped
-    further than it already was)."""
-    if samples.size == 0:
-        return samples
-    rms = float(np.sqrt(np.mean(np.square(samples))))
-    if rms < 1e-6:
-        return samples
-    gain = min(target_rms / rms, max_gain)
-    return np.clip(samples * gain, -1.0, 1.0)
 
 
 class SileroVAD:
@@ -97,7 +57,7 @@ class SileroVAD:
 
     Mirrors `VoiceEngine`'s treatment of the Vosk model: a missing model file
     is a supported state, not a crash - voice is an accelerator
-    (`docs/PRD.md`), and its absence must not take audio preprocessing down
+    (`docs/PRD.md`), and its absence must not take listening down
     with it. `speech_probabilities()` simply returns no results when the
     model cannot be loaded, which `is_speech()` then reads as "not speech"
     rather than raising.
@@ -186,62 +146,20 @@ class SileroVAD:
 
 
 class AudioFrontend:
-    """Runs every captured chunk through noise suppression, gain
-    normalization, and VAD before it reaches the recognizer.
+    """Voice-activity detection over a copy of each captured chunk.
 
-    One instance is meant to live for a single listening session (a
-    push-to-talk hold, or a wake-to-command stretch) - `reset()` between
-    sessions clears both the noise-floor estimate and the VAD's streaming
-    state, so one utterance's background noise does not bias the next.
+    Never changes what the recognizer hears: `is_speech()` reads the chunk
+    and returns a decision, nothing else. `reset()` between listening
+    sessions clears the VAD's streaming state, so one utterance's trailing
+    context does not bias the next one's first window.
     """
 
     def __init__(self, vad: SileroVAD | None = None):
         self._vad = vad if vad is not None else SileroVAD()
-        self._noise_estimate: np.ndarray | None = None
 
     def reset(self) -> None:
-        self._noise_estimate = None
         self._vad.reset()
 
-    def suppress_noise(self, samples: np.ndarray) -> np.ndarray:
-        """Basic spectral-subtraction noise suppression against a noise
-        floor tracked continuously from the incoming audio."""
-        if samples.size == 0:
-            return samples
-        spectrum = np.fft.rfft(samples)
-        magnitude = np.abs(spectrum)
-        phase = np.angle(spectrum)
-
-        if self._noise_estimate is None or self._noise_estimate.shape != magnitude.shape:
-            self._noise_estimate = magnitude.copy()
-        else:
-            # Climb slowly toward a louder frame (it might be speech, not a
-            # new noise floor); drop immediately toward a quieter one (the
-            # room really did get quieter, and holding onto a stale high
-            # estimate would just under-suppress the next few frames).
-            rising = magnitude > self._noise_estimate
-            self._noise_estimate = np.where(
-                rising,
-                self._noise_estimate * (1 - NOISE_RISE_RATE) + magnitude * NOISE_RISE_RATE,
-                magnitude,
-            )
-
-        floor = SPECTRAL_FLOOR * magnitude
-        cleaned_magnitude = np.maximum(
-            magnitude - NOISE_SUBTRACTION_FACTOR * self._noise_estimate, floor
-        )
-        cleaned_spectrum = cleaned_magnitude * np.exp(1j * phase)
-        return np.fft.irfft(cleaned_spectrum, n=samples.size).astype(np.float32)
-
-    def process(self, chunk: bytes) -> tuple[bytes, bool]:
-        """Run one raw PCM chunk through the full pipeline.
-
-        Returns `(processed_bytes, is_speech)`: `processed_bytes` is what
-        should reach the recognizer in `chunk`'s place, and `is_speech` is
-        what `engine.py` uses for VAD-based endpointing.
-        """
-        samples = _pcm16_to_float(chunk)
-        cleaned = self.suppress_noise(samples)
-        normalized = normalize_gain(cleaned)
-        is_speech = self._vad.is_speech(normalized)
-        return _float_to_pcm16(normalized), is_speech
+    def is_speech(self, chunk: bytes) -> bool:
+        """Whether one raw PCM chunk (16-bit little-endian mono) holds speech."""
+        return self._vad.is_speech(_pcm16_to_float(chunk))

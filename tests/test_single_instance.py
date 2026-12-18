@@ -302,6 +302,7 @@ class MainTest(unittest.TestCase):
         self.window.events.loaded = _Event()
         self.window.events.closing = _Event()
         self.window.events.shown = _Event()
+        self.window.events.minimized = _Event()
         for name, value in (
             ("webview", mock.Mock(**{"create_window.return_value": self.window})),
             ("Api", mock.Mock()),
@@ -357,6 +358,13 @@ class MainTest(unittest.TestCase):
 
         self.window_chrome.bring_to_front.assert_called_once_with("Lector")
         self.Api.return_value.open_file_from_launch.assert_not_called()
+
+    def test_minimising_the_window_ends_the_microphones_standby(self):
+        app_main.main([])
+
+        self.window.events.minimized.fire()
+
+        self.Api.return_value.set_voice_focus.assert_called_once_with(False)
 
     def test_a_file_given_to_the_first_launch_opens_once_the_first_page_loads(self):
         app_main.main(["a.pdf"])

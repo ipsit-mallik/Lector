@@ -34,15 +34,23 @@ Two deliberate shapes:
   app startup. The load itself is several seconds of work and is started by
   `warm_up()` on a background thread, because doing it inside a bridge call
   makes that call outlive the page that issued it.
+
+The microphone itself is `capture.Microphone`. It is open while a session
+runs, and also, with no session, while the reader has push-to-talk on and a
+Lector window in front ("standby", `set_standby`). Standby is what lets a
+hold start with the half second before the key press, so a word begun as the
+key goes down is heard whole. Standby audio stays in a ring in memory: it is
+never decoded unless a key is pressed, and never written anywhere.
 """
 import json
 import logging
 import queue
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from lector.features.voice import audio_frontend, command_grammar, wake
+from lector.features.voice import audio_frontend, capture, command_grammar, model_identity, wake
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +58,7 @@ log = logging.getLogger(__name__)
 # tooltip. Written for the reader: the library's own text and the model path
 # go to the log, never to the screen.
 MODEL_MISSING = "No speech model installed."
+MODEL_WRONG = "The installed speech model isn't the one Lector needs."
 MODEL_FAILED = "The speech model couldn't be loaded."
 MIC_FAILED = "Couldn't open the microphone. Check that one is connected and that Lector may use it."
 
@@ -58,15 +67,33 @@ MIC_FAILED = "Couldn't open the microphone. Check that one is connected and that
 # than taken from the device's default.
 SAMPLE_RATE = 16000
 CHANNELS = 1
-# ~125 ms of audio per callback. Small enough that releasing the push-to-talk
-# key feels immediate, large enough not to wake the reader thread constantly.
-BLOCK_SIZE = 2000
+# 50 ms of audio per callback. It was 125 ms; smaller blocks bring the release
+# tail (`capture.RELEASE_TAIL_SECONDS`) and the pre-roll ring closer to the
+# times they are meant to be, at 20 wake-ups a second for the worker.
+BLOCK_SIZE = 800
 
-# The words the recognizer may return, and therefore the only words any
-# command can be built from. Derived from the navigation grammar rather than
-# listed here, so the two can never drift apart. Milestone 7 extends it with
-# the highlight vocabulary; this module does not need to know when it does.
-DEFAULT_VOCABULARY = command_grammar.VOCABULARY
+# How much of the wake listener's recent audio is kept, so the command said
+# straight after "Hey Lector" can be played into the command recognizer
+# (`_consume_wake_chunk`). Vosk only closes the wake utterance after about a
+# second of silence, so the command is often already over when the wake
+# fires; this has to cover the phrase's end, the command and that second.
+WAKE_REPLAY_SECONDS = 8.0
+
+# The phrases the recognizer may return until a screen sets its own (see
+# `set_vocabulary`): the reading grammar with no document open. Derived from
+# the grammar rather than listed here, so the two can never drift apart.
+DEFAULT_VOCABULARY = command_grammar.grammar_phrases()
+
+# How much of one push-to-talk hold or command window is kept for the markup
+# pass (`_markup_pass`), which decodes it a second time. Commands are a few
+# seconds long; this only bounds memory (~32 KB a second) if a key is held.
+MAX_SESSION_AUDIO_SECONDS = 30
+_MAX_SESSION_AUDIO_BYTES = MAX_SESSION_AUDIO_SECONDS * SAMPLE_RATE * 2
+
+# How long a key press waits for an overlapping release to close its session
+# (`_wait_for_release`): the tail is cut at once, so this only bounds a worker
+# that is slow to stop (`_end_session` joins it for up to two seconds).
+RELEASE_WAIT_SECONDS = 3.0
 
 # Vosk's convention for "anything not in the grammar" — without it, unknown
 # speech is force-fitted onto the nearest listed word, which would make every
@@ -90,8 +117,9 @@ COMMAND_ALTERNATIVES = 5
 # complete, which would otherwise sit open for the rest of the window.
 ENDPOINT_TRAILING_SILENCE_SECONDS = 0.6
 
-# .../<repo>/src/lector/features/voice/engine.py -> .../<repo>/assets/vosk_model
-MODEL_DIR = Path(__file__).resolve().parents[4] / "assets" / "vosk_model"
+# .../<repo>/src/lector/features/voice/engine.py -> .../<repo>/assets
+ASSETS_DIR = Path(__file__).resolve().parents[4] / "assets"
+MODEL_DIR = ASSETS_DIR / model_identity.LGRAPH.folder
 
 # A loaded `vosk.Model` is read-only graph data that Vosk's own examples
 # build once and hand to many `KaldiRecognizer`s — sharing one is the
@@ -110,9 +138,9 @@ MODEL_DIR = Path(__file__).resolve().parents[4] / "assets" / "vosk_model"
 _MODEL_CACHE: dict[str, "vosk.Model"] = {}
 _MODEL_CACHE_LOCK = threading.Lock()
 
-# What the open microphone is currently for. Only one mode can hold the
+# What the microphone is currently listening for. Only one mode can hold the
 # device, so this is a single value rather than a set of flags.
-MODE_IDLE = "idle"            # microphone closed
+MODE_IDLE = "idle"            # no session (the mic may be open in standby)
 MODE_PUSH_TO_TALK = "push_to_talk"  # a key is being held
 MODE_WAKE = "wake"            # open, but only listening for the wake phrase
 MODE_COMMAND = "command"      # woken; listening for the command that follows
@@ -129,13 +157,45 @@ class VoiceEngine:
     back to — push its results through the same channel.
     """
 
-    def __init__(self, vocabulary: list[str] | None = None, model_dir: Path | None = None):
+    def __init__(self, vocabulary: list[str] | None = None, model_dir: Path | None = None,
+                 model: model_identity.ModelSpec | None = None):
+        """`model` is the pinned model the folder must hold (the app's,
+        `model_identity.LGRAPH`, unless given); the developer tools pass
+        another to measure it through this same path."""
         self._vocabulary = list(vocabulary) if vocabulary else list(DEFAULT_VOCABULARY)
+        self._model_spec = model or model_identity.LGRAPH
+        # The markup pass's grammar (`command_grammar.markup_grammar`), or
+        # None when no page is on screen to highlight on.
+        self._markup_vocabulary: list[str] | None = None
+        # This session's raw audio, for the markup pass to decode again, and
+        # whether the command pass heard anything outside its grammar
+        # (`[unk]`), which is what says more followed a fixed command.
+        self._session_audio = bytearray()
+        self._heard_unknown = False
         self._model_dir = Path(model_dir) if model_dir else MODEL_DIR
         self._model = None
         self._load_error: str | None = None
         self._recognizer = None
-        self._stream = None
+        self._mic = capture.Microphone(SAMPLE_RATE, BLOCK_SIZE, CHANNELS)
+        # Whether the bridge wants the microphone kept open between sessions
+        # (`set_standby`): push-to-talk on and a Lector window in front.
+        self._standby = False
+        # Set while `stop_listening` waits out the release tail, so a second
+        # release in that time does not end the session twice.
+        self._stopping = False
+        # Set by a key press that arrives during that tail, to end it there:
+        # the new hold starts now rather than being swallowed by the old one.
+        self._tail_cut = threading.Event()
+        # How long a push-to-talk hold keeps capturing after release. An
+        # attribute so the developer tools can set it to 0 for recordings
+        # that already carry their tail.
+        self._release_tail_seconds = capture.RELEASE_TAIL_SECONDS
+        # The wake listener's recent audio, for the command said straight
+        # after the phrase. Worker thread only. See `_consume_wake_chunk`.
+        self._wake_history = capture.AudioHistory(SAMPLE_RATE, WAKE_REPLAY_SECONDS)
+        # The last partial shown, so an unchanged one is not sent again.
+        # Worker thread only.
+        self._last_partial = ""
         self._audio: queue.Queue = queue.Queue()
         self._worker: threading.Thread | None = None
         self._listening = False
@@ -153,12 +213,17 @@ class VoiceEngine:
         # and written on the worker thread.
         self._command_heard_speech = False
         self._command_silence_since: float | None = None
-        # Preprocesses every captured chunk (noise suppression, gain
-        # normalization, VAD) before it reaches the recognizer. One instance
-        # per engine rather than per session: its own `reset()` is what
-        # clears session-specific state (see `_begin_session`).
+        # Voice-activity detection for the post-wake command window's
+        # endpointing. Reads a copy of each chunk; never changes what the
+        # recognizer hears. One instance per engine rather than per session:
+        # its own `reset()` clears session-specific state (`_begin_session`).
         self._frontend = audio_frontend.AudioFrontend()
         self._lock = threading.Lock()
+        # Signalled (under `_lock`) when a release has ended its session, for
+        # a key press that arrived during its tail and waits to begin.
+        self._stop_done = threading.Condition(self._lock)
+        # Whether a VAD failure was already logged (`_speech_in`).
+        self._logged_vad_failure = False
         # Guards the model load specifically. Separate from `_lock` (which
         # guards listening state) because a warm-up can hold it for seconds
         # and must not block a status check that only wants to know whether
@@ -225,26 +290,38 @@ class VoiceEngine:
         voice available".
 
         Split out from the load itself because the two cost wildly different
-        amounts: this is a stat, while `_ensure_model` is seconds of work.
-        `status()` needs an answer on a bridge thread and can only afford
-        this half (see `warm_up`).
+        amounts: this is a few stats, while `_ensure_model` is seconds of
+        work. `status()` needs an answer on a bridge thread and can only
+        afford this half (see `warm_up`).
+
+        "A model" means *Lector's* model (`model_identity`): any other Vosk
+        model is reported as the wrong one rather than loaded, because
+        recognition with it is measurably worse and nothing would say why.
         """
         if self._model is not None:
             return True
         if self._load_error is not None:
             return False
         try:
-            installed = self._model_dir.exists() and any(self._model_dir.iterdir())
+            found = model_identity.check(self._model_dir, self._model_spec)
         except OSError:
             # There, but unreadable (permissions): not the same as missing.
             log.exception("Could not look for the speech model")
             self._load_error = MODEL_FAILED
             return False
-        if not installed:
+        if found == model_identity.MISSING:
             log.warning(
                 "No speech model at %s. Run: python scripts/fetch_vosk_model.py", self._model_dir
             )
             self._load_error = MODEL_MISSING
+            return False
+        if found == model_identity.WRONG:
+            log.warning(
+                "The speech model at %s is not %s (it says: %r). "
+                "Run: python scripts/fetch_vosk_model.py --force",
+                self._model_dir, self._model_spec.name, model_identity.describe(self._model_dir),
+            )
+            self._load_error = MODEL_WRONG
             return False
         return True
 
@@ -305,6 +382,7 @@ class VoiceEngine:
 
         def load() -> None:
             try:
+                _warm_audio()
                 self._ensure_model()
             finally:
                 self._warming = False
@@ -352,16 +430,21 @@ class VoiceEngine:
         return recognizer
 
     def set_vocabulary(self, vocabulary: list[str] | None) -> None:
-        """Swap the recognized word list; takes effect on the next
-        `start_listening()`, or on the next wake. The navigation grammar is
-        already the default — this is how Milestone 7 widens the vocabulary
-        to the words currently on screen once highlighting can be spoken.
+        """Swap the recognizer's grammar: the whole phrases it may return
+        (`router.grammar_for`). Takes effect on the next `start_listening()`,
+        or on the next wake.
 
         `None` means open vocabulary — no grammar constraint at all — which
         Milestone 8.8's dictation mode uses so free-text search queries are
-        not limited to a closed word list the way every other context is.
+        not limited to a closed list the way every other context is.
         """
         self._vocabulary = None if vocabulary is None else list(vocabulary)
+
+    def set_markup_vocabulary(self, vocabulary: list[str] | None) -> None:
+        """The grammar for the markup pass (`command_grammar.markup_grammar`:
+        the triggers, "in <colour>", and the visible page's words), or None
+        when there is no page to mark up. See `_markup_pass`."""
+        self._markup_vocabulary = None if vocabulary is None else list(vocabulary)
 
     # ---------------------------------------------------------------- #
     # Status                                                             #
@@ -390,6 +473,9 @@ class VoiceEngine:
             # or hide an open microphone.
             "wake_listening": self._mode in (MODE_WAKE, MODE_COMMAND),
             "wake_requested": self._wake_requested,
+            # Whether the capture device is open at all, for any reason:
+            # what Windows' microphone-in-use indicator shows.
+            "microphone_open": self._mic.is_open,
         }
 
     # ---------------------------------------------------------------- #
@@ -407,6 +493,7 @@ class VoiceEngine:
         having to think about which one is in charge.
         """
         with self._lock:
+            self._wait_for_release()
             if self._listening:
                 return self.status()
             if self._mode != MODE_IDLE:
@@ -414,99 +501,172 @@ class VoiceEngine:
             if not self._ensure_model():
                 return self.status()
             started = self._begin_session(
-                MODE_PUSH_TO_TALK, lambda: self._new_recognizer(alternatives=COMMAND_ALTERNATIVES)
+                MODE_PUSH_TO_TALK, lambda: self._new_recognizer(alternatives=COMMAND_ALTERNATIVES),
+                pre_roll=True,
             )
             if started is not None:
                 return started
             self._listening = True
         return self.status()
 
-    def _begin_session(self, mode: str, make_recognizer) -> dict | None:
-        """Open the stream and start the worker. Returns None on success, or
+    def _wait_for_release(self) -> None:
+        """A key pressed while the previous release is still capturing its
+        tail: end the tail now and wait for that session to close, so this
+        press starts a hold of its own. Without it, the press found the old
+        hold still listening, did nothing, and was then ended by the release
+        it overlapped. Assumes `_lock` is held; waiting releases it.
+
+        Relies on the release reaching Python before the press, which the
+        page's own ordering (keyup before the next keydown, tens of ms apart
+        at the least) gives in practice.
+        """
+        if not self._stopping:
+            return
+        self._tail_cut.set()
+        deadline = time.monotonic() + RELEASE_WAIT_SECONDS
+        while self._stopping:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.warning("A release did not finish in time; starting the next hold anyway")
+                return
+            self._stop_done.wait(remaining)
+
+    def _begin_session(self, mode: str, make_recognizer, pre_roll: bool = False) -> dict | None:
+        """Route the microphone to a new session queue (opening it if it is
+        not already open) and start the worker. Returns None on success, or
         a status dict describing the failure.
 
-        Assumes `_lock` is held and the model is loaded. `make_recognizer` is
-        a callable rather than a recognizer so that the (not free) work of
-        building one only happens once the stream is known to be wanted, and
-        so wake and command modes can differ in nothing but that callable.
+        Assumes `_lock` is held and the model is loaded. With `pre_roll`, the
+        session starts with the audio the open microphone already holds
+        (`capture.PRE_ROLL_SECONDS`), which is only there if it was open
+        before this call (standby, or wake listening). The recognizer is
+        built after the microphone is running, so capture is not waiting on
+        it: blocks queue up meanwhile, and the worker that drains them starts
+        last. `make_recognizer` is a callable so wake and command modes can
+        differ in nothing but it.
         """
         try:
-            import sounddevice
-
-            self._recognizer = make_recognizer()
             self._utterances = []
             self._pending_alternatives = []
+            self._session_audio = bytearray()
+            self._heard_unknown = False
+            self._last_partial = ""
+            self._wake_history.clear()
             self._audio = queue.Queue()
             self._frontend.reset()
-            self._stream = sounddevice.RawInputStream(
-                samplerate=SAMPLE_RATE,
-                blocksize=BLOCK_SIZE,
-                dtype="int16",
-                channels=CHANNELS,
-                callback=self._on_audio,
-            )
-            self._stream.start()
+            self._mic.attach(self._audio, pre_roll=pre_roll)
+            self._mic.open()
+            self._recognizer = make_recognizer()
         except Exception:
             log.exception("Could not open the microphone")
             self._load_error = MIC_FAILED
-            self._teardown_stream()
+            self._mic.close()
             self._mode = MODE_IDLE
             return {"available": False, "listening": False, "error": self._load_error}
 
         self._mode = mode
-        self._worker = threading.Thread(target=self._consume, daemon=True)
+        # The worker is handed its own session's queue: one that outlives a
+        # join timeout then reads only the sentinel left for it, never the
+        # next session's audio.
+        self._worker = threading.Thread(target=self._consume, args=(self._audio,), daemon=True)
         self._worker.start()
         return None
 
     def _end_session(self) -> None:
-        """Close the stream and stop the worker, whatever mode it was in.
+        """Stop routing audio to the session and stop the worker, whatever
+        mode it was in. Leaves the microphone open: the caller decides, with
+        `_sync_microphone`, whether anything still needs it.
 
         Assumes `_lock` is held. Leaves `_recognizer` in place: push-to-talk
         still needs it afterwards to ask for the final result.
         """
+        if self._mode in (MODE_PUSH_TO_TALK, MODE_COMMAND):
+            # Its audio was a command: the next hold's pre-roll starts after it.
+            self._mic.mark_spent()
         self._listening = False
         self._mode = MODE_IDLE
-        self._teardown_stream()
+        self._mic.detach()
         # Unblock the worker's queue wait so it can finish and exit.
         self._audio.put(None)
         if self._worker is not None:
             self._worker.join(timeout=2.0)
             self._worker = None
 
-    def stop_listening(self) -> dict:
-        """Close the microphone and return the final recognized phrase.
+    def _sync_microphone(self) -> None:
+        """Open or close the microphone to match what is wanted of it: open
+        for a session or for standby, closed otherwise. Assumes `_lock` is
+        held.
 
-        Returns `{"text": str, "final": True, ...}`; `text` is empty when
-        nothing intelligible was said, which callers should treat as "no
-        command" rather than as an error.
+        A standby open that fails is logged, not reported: nothing was asked
+        of voice yet, and a key press will try again and say why it could
+        not, through the usual `MIC_FAILED`.
+        """
+        wanted = self._mode != MODE_IDLE or (self._standby and self._model_is_installed())
+        if not wanted:
+            self._mic.close()
+            return
+        if self._mic.is_open:
+            return
+        try:
+            self._mic.open()
+        except Exception:
+            log.warning("Could not open the microphone for standby", exc_info=True)
+
+    def set_standby(self, wanted: bool) -> dict:
+        """Keep the microphone open between holds (or stop keeping it open).
+
+        The bridge sets this while push-to-talk is on *and* a Lector window
+        is in front, and clears it on blur, minimise, and when push-to-talk
+        is turned off. While it is set, the open microphone fills only the
+        in-memory pre-roll ring (`capture.Microphone`): nothing is decoded
+        until a key is pressed, and nothing is stored. Windows shows the
+        microphone as in use for as long as it is open.
         """
         with self._lock:
-            if not self._listening:
+            self._standby = bool(wanted)
+            self._sync_microphone()
+        return self.status()
+
+    def stop_listening(self) -> dict:
+        """Close the session and return the final recognized phrase.
+
+        Push-to-talk keeps capturing for `capture.RELEASE_TAIL_SECONDS` after
+        the call first, because the last syllable is still sounding when the
+        key comes up. Returns `{"text": str, "final": True, ...}`; `text` is
+        empty when nothing intelligible was said, which callers should treat
+        as "no command" rather than as an error.
+        """
+        with self._lock:
+            if not self._listening or self._stopping:
                 return {"text": "", "final": True, "available": self._model is not None,
                         "listening": False, "error": self._load_error}
-            self._end_session()
+            self._stopping = True
+            self._tail_cut.clear()
+            tail = self._release_tail_seconds if self._mode == MODE_PUSH_TO_TALK else 0.0
+        try:
+            # Outside the lock: the worker keeps decoding meanwhile, and a
+            # focus change must not wait behind the tail. A key pressed again
+            # meanwhile cuts it short (`start_listening`).
+            self._mic.wait_for_tail(tail, cut=self._tail_cut)
+        finally:
+            with self._lock:
+                self._stopping = False
+                self._end_session()
+                # Taken under the lock: from here a new hold may begin, and
+                # it resets these fields for itself.
+                session = self._take_session()
+                self._stop_done.notify_all()
 
-        tail = ""
-        if self._recognizer is not None:
-            try:
-                tail, tail_alternatives = _parse_result(self._recognizer.FinalResult())
-                self._capture_alternatives(tail, tail_alternatives)
-            except (ValueError, AttributeError):
-                tail = ""
-        self._recognizer = None
-
-        # Utterances Vosk already closed out, plus whatever was still being
-        # decoded when the key came up, in the order they were spoken.
-        parts = [p for p in ([*self._utterances, tail]) if p]
-        self._utterances = []
-        text = " ".join(parts)
-
-        alternatives, self._pending_alternatives = self._pending_alternatives, []
+        text, alternatives = self._finish_session(session)
         self._emit(text, final=True, alternatives=alternatives)
         # Hand the microphone back to idle wake listening if that is what the
         # reader asked for; push-to-talk only ever borrowed it.
         if self._wake_requested:
             self.start_wake_listening()
+        # Then close it if nothing wants it any more. Only now, so a hand-back
+        # to wake listening never closes and reopens the device in between.
+        with self._lock:
+            self._sync_microphone()
         return {"text": text, "final": True, "available": True,
                 "listening": False, "error": None}
 
@@ -551,19 +711,24 @@ class VoiceEngine:
             if self._mode in (MODE_WAKE, MODE_COMMAND):
                 self._end_session()
                 self._recognizer = None
+            self._sync_microphone()
         return self.status()
 
     def shutdown(self) -> None:
         """Release the microphone on app exit.
 
-        Wake listening is stopped *first* so that the flag telling
-        `stop_listening` to hand the microphone back is already cleared —
-        otherwise closing the app mid-hold would reopen the device on the
-        way out.
+        Standby and wake listening are stopped *first* so that the flag
+        telling `stop_listening` to hand the microphone back is already
+        cleared — otherwise closing the app mid-hold would reopen the device
+        on the way out.
         """
+        with self._lock:
+            self._standby = False
         self.stop_wake_listening()
         if self._listening:
             self.stop_listening()
+        with self._lock:
+            self._mic.close()
 
     # ---------------------------------------------------------------- #
     # Internals                                                          #
@@ -582,79 +747,123 @@ class VoiceEngine:
         if text:
             self._pending_alternatives = alternatives
 
-    def _teardown_stream(self) -> None:
-        if self._stream is not None:
+    def _take_session(self) -> "_Session":
+        """Everything a finished push-to-talk hold left behind, handed over
+        and cleared on the engine. Assumes `_lock` is held and the worker has
+        stopped (`_end_session`)."""
+        session = _Session(
+            recognizer=self._recognizer,
+            utterances=self._utterances,
+            alternatives=self._pending_alternatives,
+            audio=bytes(self._session_audio),
+            heard_unknown=self._heard_unknown,
+        )
+        self._recognizer = None
+        self._utterances = []
+        self._pending_alternatives = []
+        self._session_audio = bytearray()
+        self._heard_unknown = False
+        return session
+
+    def _finish_session(self, session: "_Session") -> tuple[str, list[str]]:
+        """The final phrase of a taken session: the utterances Vosk already
+        closed, plus whatever it was still decoding at the release, in the
+        order they were spoken, then the markup pass. Touches no session
+        state on the engine, so a hold that began since is unaffected."""
+        tail, alternatives, heard_unknown = "", session.alternatives, session.heard_unknown
+        if session.recognizer is not None:
             try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                # Already closing; a device that went away first is expected.
-                log.debug("Closing the microphone stream failed", exc_info=True)
-            self._stream = None
+                raw = session.recognizer.FinalResult()
+                heard_unknown |= _top_has_unknown(raw)
+                tail, tail_alternatives = _parse_result(raw)
+                if tail:
+                    alternatives = tail_alternatives
+            except (ValueError, AttributeError):
+                tail = ""
+        text = " ".join(p for p in (*session.utterances, tail) if p)
+        return self._markup_pass(text, alternatives, session.audio, heard_unknown)
 
-    def _on_audio(self, indata, frames, time_info, status) -> None:
-        """sounddevice callback — runs on PortAudio's thread, so it does no
-        work beyond handing the bytes off."""
-        self._audio.put(bytes(indata))
+    def _markup_pass(self, text: str, alternatives: list[str], audio: bytes | None = None,
+                     heard_unknown: bool | None = None) -> tuple[str, list[str]]:
+        """Decode this session's audio again with the page's words, when the
+        command grammar heard a markup trigger ("highlight <words>").
 
-    def _consume(self) -> None:
+        The command grammar holds only commands (`router.grammar_for`), so the
+        words after a trigger come back from it as `[unk]`. Rather than add
+        every visible word to every command grammar (which let Vosk assemble
+        any sequence of hundreds of words, and it did), the same audio is
+        decoded a second time against `markup_grammar`: triggers, colours,
+        the fixed commands that start like a trigger, and the page's words.
+        The reader says it once; only markup commands pay for the second
+        decode.
+
+        Runs when the result opens with a trigger, or is a fixed command that
+        starts like one ("highlight mode") with unknown words heard too:
+        "highlight modern industry" can come back from the command grammar as
+        "highlight mode [unk]". The second pass's answer is only taken if it
+        is still a command; anything else keeps the first pass's.
+
+        `audio` and `heard_unknown` are the session's, taken by the caller
+        (`_finish_session`); when not given they are taken from the engine,
+        as the command window does on the worker thread.
+        """
+        if audio is None:
+            audio, self._session_audio = bytes(self._session_audio), bytearray()
+        if heard_unknown is None:
+            heard_unknown, self._heard_unknown = self._heard_unknown, False
+        vocabulary = self._markup_vocabulary  # read once: a bridge thread may clear it
+        if vocabulary is None or not audio:
+            return text, alternatives
+        if not (command_grammar.opens_markup(text)
+                or (heard_unknown and command_grammar.starts_like_markup(text))):
+            return text, alternatives
+        try:
+            recognizer = self._new_recognizer(vocabulary, alternatives=COMMAND_ALTERNATIVES)
+            heard, heard_alternatives = _decode_all(recognizer, audio)
+        except Exception:
+            log.warning("The markup pass could not decode the audio", exc_info=True)
+            return text, alternatives
+        if command_grammar.opens_markup(heard) or command_grammar.parse(heard) is not None:
+            return heard, heard_alternatives
+        return text, alternatives
+
+    def _speech_in(self, chunk: bytes) -> bool:
+        """The VAD's answer for one chunk; a VAD failure counts as silence
+        rather than costing the recognizer the chunk (it is logged once)."""
+        try:
+            return self._frontend.is_speech(chunk)
+        except Exception:
+            if not self._logged_vad_failure:
+                self._logged_vad_failure = True
+                log.warning("Voice activity detection failed", exc_info=True)
+            return False
+
+    def _consume(self, audio: queue.Queue | None = None) -> None:
         """Feed queued audio to the recognizer, emitting results as they firm
-        up. Runs until a session ends and queues the sentinel.
+        up. Runs until a session ends and queues the sentinel on `audio`
+        (this session's queue; the current one if not given).
 
         One loop serves every mode because the audio handling is identical in
         all of them; only what a decoded phrase *means* differs, and that is
         the two branches below.
         """
-        last_partial = ""
+        audio = self._audio if audio is None else audio
         logged_failure = False
         while True:
-            chunk = self._audio.get()
+            chunk = audio.get()
             if chunk is None:
                 return
             recognizer = self._recognizer
             if recognizer is None:
                 return
             try:
-                chunk, is_speech = self._frontend.process(chunk)
+                # `chunk` reaches Vosk exactly as captured: no gain, no noise
+                # suppression (see `audio_frontend`'s docstring for why).
                 if self._mode == MODE_WAKE:
-                    last_partial = ""
+                    self._last_partial = ""
                     self._consume_wake_chunk(recognizer, chunk)
                     continue
-                if self._mode == MODE_COMMAND and (
-                    self._check_command_endpoint(is_speech)
-                    or time.monotonic() > self._command_deadline
-                ):
-                    # Either the reader fell silent after speaking (VAD
-                    # endpointing) or nothing (more) was said in the window
-                    # the wake opened (the fixed deadline). Close it out as a
-                    # final result so the UI settles back to idle instead of
-                    # implying an open microphone that is no longer listening
-                    # for a command.
-                    self._finish_command_window(recognizer)
-                    last_partial = ""
-                    continue
-                if recognizer.AcceptWaveform(chunk):
-                    text, alternatives = _parse_result(recognizer.Result())
-                    self._capture_alternatives(text, alternatives)
-                    if text:
-                        self._utterances.append(text)
-                        # Still not `final` under push-to-talk: the key is
-                        # held, so the reader may keep speaking. The phrase is
-                        # shown as it firms up and only counts as the command
-                        # on release.
-                        self._emit(" ".join(self._utterances), final=False)
-                    last_partial = ""
-                    if text and self._mode == MODE_COMMAND:
-                        # Nobody is holding a key to mark the end of a spoken
-                        # command here, so a completed utterance is the end of
-                        # it — waiting out the rest of the window would just
-                        # delay acting on what was already understood.
-                        self._finish_command_window(recognizer)
-                else:
-                    partial = _clean(json.loads(recognizer.PartialResult()).get("partial", ""))
-                    if partial and partial != last_partial:
-                        last_partial = partial
-                        self._emit(partial, final=False)
+                self._consume_command_chunk(recognizer, chunk)
             except Exception:
                 # A malformed frame is not worth ending the listening session
                 # over; the next chunk usually decodes fine. Logged once per
@@ -663,6 +872,49 @@ class VoiceEngine:
                     logged_failure = True
                     log.warning("Could not decode an audio chunk", exc_info=True)
                 continue
+
+    def _consume_command_chunk(self, recognizer, chunk: bytes) -> None:
+        """One chunk of a push-to-talk hold or a post-wake command window."""
+        if len(self._session_audio) < _MAX_SESSION_AUDIO_BYTES:
+            self._session_audio += chunk
+        # VAD runs on its own copy, and only here: the command window is the
+        # one mode that ends on silence. Push-to-talk ends on key release,
+        # wake listening on Vosk's utterance boundary.
+        if self._mode == MODE_COMMAND and (
+            self._check_command_endpoint(self._speech_in(chunk))
+            or time.monotonic() > self._command_deadline
+        ):
+            # Either the reader fell silent after speaking (VAD endpointing)
+            # or nothing (more) was said in the window the wake opened (the
+            # fixed deadline). Close it out as a final result so the UI
+            # settles back to idle instead of implying an open microphone
+            # that is no longer listening for a command.
+            self._finish_command_window(recognizer)
+            self._last_partial = ""
+            return
+        if recognizer.AcceptWaveform(chunk):
+            raw = recognizer.Result()
+            self._heard_unknown |= _top_has_unknown(raw)
+            text, alternatives = _parse_result(raw)
+            self._capture_alternatives(text, alternatives)
+            if text:
+                self._utterances.append(text)
+                # Still not `final` under push-to-talk: the key is held, so
+                # the reader may keep speaking. The phrase is shown as it
+                # firms up and only counts as the command on release.
+                self._emit(" ".join(self._utterances), final=False)
+            self._last_partial = ""
+            if text and self._mode == MODE_COMMAND:
+                # Nobody is holding a key to mark the end of a spoken command
+                # here, so a completed utterance is the end of it — waiting
+                # out the rest of the window would just delay acting on what
+                # was already understood.
+                self._finish_command_window(recognizer)
+            return
+        partial = _clean(json.loads(recognizer.PartialResult()).get("partial", ""))
+        if partial and partial != self._last_partial:
+            self._last_partial = partial
+            self._emit(partial, final=False)
 
     def _check_command_endpoint(self, is_speech: bool) -> bool:
         """Whether trailing silence should close the command window early.
@@ -713,25 +965,43 @@ class VoiceEngine:
         computing it first would waste the work on every chunk that was
         never going to wake anything anyway.
         """
+        self._wake_history.add(chunk)
         if not recognizer.AcceptWaveform(chunk):
             return
         data = json.loads(recognizer.Result())
         text = _clean(data.get("text", ""))
         if not wake.contains_wake_phrase(text):
             return
-        confidence = wake.wake_phrase_confidence(data.get("result") or [])
+        words = data.get("result") or []
+        confidence = wake.wake_phrase_confidence(words)
         if confidence is not None and confidence < wake.WAKE_WORD_CONFIDENCE_THRESHOLD:
             return
+        replay = self._wake_history.since(wake.wake_phrase_end(words))
 
         self._utterances = []
         self._pending_alternatives = []
-        self._recognizer = self._new_recognizer(alternatives=COMMAND_ALTERNATIVES)
+        self._session_audio = bytearray()
+        self._heard_unknown = False
+        self._last_partial = ""
+        command_recognizer = self._new_recognizer(alternatives=COMMAND_ALTERNATIVES)
+        self._recognizer = command_recognizer
         self._mode = MODE_COMMAND
         self._listening = True
         self._command_deadline = time.monotonic() + wake.COMMAND_WINDOW_SECONDS
         self._command_heard_speech = False
         self._command_silence_since = None
         self._emit("", final=False, wake=True)
+        # What was said after the phrase while Vosk waited for the silence
+        # that closes the wake utterance (about a second): without this, a
+        # command said straight after "Hey Lector" lost its start, or all of
+        # it. Fed in capture-sized blocks, the way the window hears live
+        # audio, and stopped once the window has closed on it.
+        step = BLOCK_SIZE * 2
+        for start in range(0, len(replay), step):
+            if self._mode != MODE_COMMAND or self._recognizer is not command_recognizer:
+                break
+            self._consume_command_chunk(command_recognizer, replay[start:start + step])
+
 
     def _finish_command_window(self, recognizer) -> None:
         """Emit whatever the post-wake window captured and return to idle.
@@ -741,7 +1011,9 @@ class VoiceEngine:
         "didn't catch that" — instead of an indicator that quietly goes dark.
         """
         try:
-            tail, tail_alternatives = _parse_result(recognizer.FinalResult())
+            raw = recognizer.FinalResult()
+            self._heard_unknown |= _top_has_unknown(raw)
+            tail, tail_alternatives = _parse_result(raw)
         except (ValueError, AttributeError):
             tail, tail_alternatives = "", []
         self._capture_alternatives(tail, tail_alternatives)
@@ -750,8 +1022,35 @@ class VoiceEngine:
         self._listening = False
         self._mode = MODE_WAKE
         self._recognizer = self._new_recognizer(wake.WAKE_GRAMMAR)
+        self._wake_history.clear()
+        self._mic.mark_spent()
         alternatives, self._pending_alternatives = self._pending_alternatives, []
+        text, alternatives = self._markup_pass(text, alternatives)
         self._emit(text, final=True, alternatives=alternatives)
+
+
+@dataclass(frozen=True)
+class _Session:
+    """A finished push-to-talk hold, taken off the engine under its lock
+    (`_take_session`) so it can be finished without the lock while the next
+    hold begins."""
+
+    recognizer: object
+    utterances: list[str]
+    alternatives: list[str]
+    audio: bytes
+    heard_unknown: bool
+
+
+def _warm_audio() -> None:
+    """Import the audio library, which starts PortAudio and enumerates the
+    devices: 0.3-1.1 s measured on a laptop, which the first key press of a
+    session used to pay. Failing here is not fatal; opening the microphone
+    later will fail again and say so."""
+    try:
+        import sounddevice  # noqa: F401 - imported for its start-up side effect
+    except Exception:
+        log.warning("Could not start the audio library", exc_info=True)
 
 
 def _clean(text: str) -> str:
@@ -762,6 +1061,41 @@ def _clean(text: str) -> str:
     """
     words = [w for w in (text or "").split() if w != UNKNOWN_TOKEN]
     return " ".join(words)
+
+
+def _decode_all(recognizer, audio: bytes) -> tuple[str, list[str]]:
+    """Every utterance in `audio`, joined, with the last one's alternatives.
+
+    Fed in the capture's own block size so Vosk segments it the way it did
+    live; an utterance it closes mid-stream is kept rather than lost to the
+    next `Result()`, as `_utterances` does for live audio.
+    """
+    parts: list[str] = []
+    alternatives: list[str] = []
+    step = BLOCK_SIZE * 2
+    for start in range(0, len(audio), step):
+        if recognizer.AcceptWaveform(audio[start:start + step]):
+            text, found = _parse_result(recognizer.Result())
+            if text:
+                parts.append(text)
+                alternatives = found
+    tail, found = _parse_result(recognizer.FinalResult())
+    if tail:
+        parts.append(tail)
+        alternatives = found
+    return " ".join(parts), alternatives
+
+
+def _top_has_unknown(raw: str) -> bool:
+    """Whether the best hypothesis in a `Result()`/`FinalResult()` payload
+    held an `[unk]`: speech the grammar had no phrase for."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    alternatives = data.get("alternatives")
+    top = alternatives[0].get("text", "") if alternatives else data.get("text", "")
+    return UNKNOWN_TOKEN in (top or "").split()
 
 
 def _parse_result(raw: str) -> tuple[str, list[str]]:

@@ -78,9 +78,10 @@ _HIGHLIGHT_COLOR_KEY = "highlight_color"
 _PUSH_TO_TALK_KEY = "push_to_talk_enabled"
 _WAKE_PHRASE_KEY = "wake_phrase_enabled"
 
-# What an install starts with before onboarding says otherwise: the key,
-# which opens the microphone only while it is held. Nothing is silently
-# always-on until the reader asks for it.
+# What an install starts with before onboarding says otherwise: the key.
+# It keeps the microphone open only while a Lector window is in front (the
+# half second before a press; docs/PRD.md § Privacy). Nothing listens with
+# Lector in the background until the reader asks for the wake phrase.
 _DEFAULT_PUSH_TO_TALK = True
 _DEFAULT_WAKE_PHRASE = False
 

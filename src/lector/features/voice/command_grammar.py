@@ -32,6 +32,8 @@ Three things live here, and they are connected:
   `KaldiRecognizer` to this list, which is what makes recognition a
   closed-set problem instead of open transcription.
 """
+import functools
+
 from lector.features.voice import fuzzy
 from lector.shared import highlight_options, theme
 
@@ -631,9 +633,138 @@ def resolve(text: str, alternatives: list[str] | None = None) -> dict:
     }
 
 
+# The largest number `_words_to_number` can read: it has no "thousand".
+MAX_SPOKEN_NUMBER = 999
+
+_UNIT_WORDS = {value: word for word, value in _UNITS.items()}
+_TENS_WORDS = {value: word for word, value in _TENS.items()}
+
+
+def spoken_numbers(n: int) -> list[str]:
+    """Every way the grammar accepts `n` said aloud: 47 -> ["forty seven"],
+    105 -> ["one hundred and five", "one hundred five"]. The inverse of
+    `_words_to_number`, for building phrases a recognizer can be pinned to."""
+    if not 0 <= n <= MAX_SPOKEN_NUMBER:
+        raise ValueError(f"not a speakable number: {n}")
+    if n < 20:
+        return [_UNIT_WORDS[n]]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return [_TENS_WORDS[tens * 10] + ("" if ones == 0 else f" {_UNIT_WORDS[ones]}")]
+    hundreds, rest = divmod(n, 100)
+    head = f"{_UNIT_WORDS[hundreds]} {_HUNDRED}"
+    if rest == 0:
+        return [head]
+    tails = spoken_numbers(rest)
+    return [f"{head} {_FILLER} {tail}" for tail in tails] + [f"{head} {tail}" for tail in tails]
+
+
+def number_phrases(prefixes: tuple[str, ...], up_to: int) -> list[str]:
+    """`"<prefix> <number>"` for every prefix and every number 1..`up_to`
+    (capped at `MAX_SPOKEN_NUMBER`), in every spoken form. An empty prefix
+    gives the bare number."""
+    phrases = []
+    for n in range(1, min(up_to, MAX_SPOKEN_NUMBER) + 1):
+        for spoken in spoken_numbers(n):
+            phrases.extend(f"{prefix} {spoken}".strip() for prefix in prefixes)
+    return phrases
+
+
+MARKUP_TRIGGERS: tuple[str, ...] = tuple(trigger for _, trigger in _HIGHLIGHT_TRIGGERS)
+
+
+def grammar_phrases(page_count: int = 0) -> list[str]:
+    """See `_grammar_phrases`; a fresh list each call, from a cache."""
+    return list(_grammar_phrases(page_count))
+
+
+# The grammar is rebuilt on every key press and viewport update
+# (`VoiceScope.refresh`), and a long document's is ten thousand phrases
+# (about 40 ms to build and sort at 900 pages, measured). It depends on
+# nothing but the page count, so it is built once per document length.
+GRAMMAR_CACHE_SIZE = 16
+
+
+@functools.lru_cache(maxsize=GRAMMAR_CACHE_SIZE)
+def _grammar_phrases(page_count: int) -> tuple[str, ...]:
+    """The reading grammar as whole phrases, for `engine.py` to pin its
+    recognizer to: every fixed phrasing, "go to page N" (each lead in
+    `GOTO_PREFIXES`) for the open document's pages, highlight colour and
+    opacity commands with each real value, and each markup trigger on its
+    own.
+
+    Whole phrases rather than the words in them: given a bag of words, Vosk
+    could return any sequence of them ("page save forward"), and did. Given
+    phrases, it returns phrases. A markup trigger is listed alone because
+    what follows it is the page's words, which are deliberately not here:
+    "highlight <words>" comes back from this grammar as "highlight" plus
+    `[unk]`, and the engine then decodes the same audio again against
+    `markup_grammar` (see `opens_markup`).
+    """
+    phrases = [phrasing for phrasings in PHRASES.values() for phrasing in phrasings]
+    phrases += number_phrases(GOTO_PREFIXES, page_count)
+    phrases += [f"{prefix} {color}" for prefix in HIGHLIGHT_COLOR_PREFIXES for color in HIGHLIGHT_COLORS]
+    for value in OPACITY_VALUES:
+        for spoken in spoken_numbers(value):
+            phrases += [f"{OPACITY_PREFIX} {spoken}", f"{OPACITY_PREFIX} {spoken} {OPACITY_SUFFIX}"]
+    phrases += MARKUP_TRIGGERS
+    return tuple(sorted(set(phrases)))
+
+
+def _trigger_first_words() -> set[str]:
+    return {trigger.split()[0] for trigger in MARKUP_TRIGGERS}
+
+
+def _fixed_phrases_like_markup() -> list[str]:
+    """The fixed phrasings that start with a trigger's first word ("highlight
+    mode", "underline mode"), and the colour commands that do."""
+    firsts = _trigger_first_words()
+    fixed = [phrasing for phrasings in PHRASES.values() for phrasing in phrasings
+             if phrasing.split()[0] in firsts]
+    colours = [f"{prefix} {color}" for prefix in HIGHLIGHT_COLOR_PREFIXES for color in HIGHLIGHT_COLORS
+               if prefix.split()[0] in firsts]
+    return fixed + colours
+
+
+def markup_grammar(page_words: list[str]) -> list[str]:
+    """The second-pass grammar for "highlight <words>": each markup trigger
+    and each "in <colour>" as a phrase, the visible page's words one by one
+    (the query can be any run of them), and the fixed commands that start
+    like a trigger, so audio that really was "highlight mode" can still
+    decode as that rather than being forced into page words."""
+    colors = [f"{HIGHLIGHT_COLOR_JOINER} {color}" for color in HIGHLIGHT_COLORS]
+    return sorted(set(MARKUP_TRIGGERS) | set(colors) | set(_fixed_phrases_like_markup()) | set(page_words))
+
+
+def starts_like_markup(text: str) -> bool:
+    """Whether a result begins with a markup trigger's first word, as the
+    fixed commands that share it do ("highlight mode"). With `[unk]` heard
+    too, such a result may really be "highlight <page words>" that the
+    command grammar folded onto the nearest fixed phrase."""
+    words = _normalize(text)
+    return bool(words) and words[0] in _trigger_first_words()
+
+
+def opens_markup(text: str) -> bool:
+    """Whether the command grammar's result calls for the markup pass: it
+    starts with a markup trigger and is not one of the fixed commands that
+    share a trigger's first word ("highlight mode", "highlight color green").
+    """
+    words = _normalize(text)
+    parsed = parse(text)
+    if parsed is not None and parsed["intent"] not in MARKUP_INTENTS:
+        return False
+    return any(
+        len(words) >= len(trigger.split())
+        and fuzzy.similarity(" ".join(words[:len(trigger.split())]), trigger) >= fuzzy.DEFAULT_THRESHOLD
+        for trigger in MARKUP_TRIGGERS
+    )
+
+
 def vocabulary() -> list[str]:
-    """Every word the recognizer needs to hear this grammar, de-duplicated
-    and sorted. `engine.py` pins its recognizer to exactly this list."""
+    """Every word the grammar can return, de-duplicated and sorted. What the
+    recognizer is pinned to is `grammar_phrases` (whole phrases); this word
+    view is what tests check a new phrasing's words against."""
     words: set[str] = set()
     for phrasings in PHRASES.values():
         for phrasing in phrasings:

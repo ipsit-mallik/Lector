@@ -20,12 +20,15 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "frontend" / "js" / "voice-box.js"
+VOICE = SCRIPT.with_name("voice.js")
 
 HARNESS = r"""
 const fs = require("fs");
 const vm = require("vm");
 
 const context = vm.createContext({ setTimeout, clearTimeout });
+// voice.js first, as the pages load it: the box takes its tooltip from there.
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8") + "\nthis.api = { createVoiceBox };", context);
 
 // A text node that remembers every value written to it.
@@ -120,6 +123,27 @@ check("no live element is fine", () => {
   return true;
 });
 
+// The privacy note (docs/PRD.md § Privacy) is the box's tooltip at rest, and
+// names the modes the reader has on.
+check("at rest, the tooltip says the audio is never saved", () => {
+  const { els, box } = build();
+  box.render({ ...base, state: "idle" });
+  return els.box.title.includes("never saved") && els.box.title.includes("in front");
+});
+
+check("with the wake phrase too, the tooltip names it", () => {
+  const { els, box } = build();
+  box.render({ ...base, state: "idle", wake: true });
+  return els.box.title.includes("Hey Lector") && els.box.title.includes("in front");
+});
+
+check("while listening there is no tooltip over the words", () => {
+  const { els, box } = build();
+  box.render({ ...base, state: "idle" });
+  box.render({ ...base, state: "listening", text: "next" });
+  return els.box.title === "";
+});
+
 process.stdout.write(JSON.stringify(results));
 """
 
@@ -129,7 +153,7 @@ class VoiceBoxAnnouncementTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         completed = subprocess.run(
-            ["node", "-e", HARNESS, str(SCRIPT)],
+            ["node", "-e", HARNESS, str(SCRIPT), str(VOICE)],
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -21,6 +21,20 @@ MICROPHONE_UNAVAILABLE = "microphone_unavailable"
 
 
 class VoiceController(Controller):
+    def __init__(self, core) -> None:
+        super().__init__(core)
+        # Whether the page last reported a Lector window in front
+        # (`set_voice_focus`). False until it says so: the microphone is
+        # never opened for standby on a guess.
+        self._window_focused = False
+        # The page's stamp on the newest focus report applied so far. Reports
+        # are separate bridge calls, each on its own thread, so they can
+        # arrive out of order; an older one must not undo a newer one.
+        self._focus_stamp = float("-inf")
+        # Keeps "is this report newer" and "apply it" one step, and orders
+        # them against the push-to-talk setting changing.
+        self._focus_lock = threading.Lock()
+
     def highlight_by_voice(
         self, query: str, sentence: bool = False, color: str | None = None, style: str | None = None
     ) -> dict:
@@ -92,7 +106,44 @@ class VoiceController(Controller):
         """
         settings.set_voice_activation(push_to_talk, wake_phrase)
         self.apply_wake_activation(wake_phrase)
+        with self._focus_lock:
+            self._apply_standby()
         return settings.get_voice_activation()
+
+    def set_voice_focus(self, focused: bool, stamp: float | None = None) -> dict:
+        """The page reports whether a Lector window is in front (focused and
+        not minimised). Together with push-to-talk being on, that is when the
+        microphone is kept open between holds, so a hold can start with the
+        half second before the key press (`VoiceEngine.set_standby`). Losing
+        focus, minimising, or turning push-to-talk off closes it again.
+
+        Returns the voice status, whose `microphone_open` says what Windows'
+        microphone-in-use indicator will show.
+
+        `stamp` is when the page saw the change (`performance.timeOrigin +
+        performance.now()`, so it keeps rising across page loads). A report
+        no newer than one already applied is dropped: a quick focus-then-
+        Alt-Tab sends "in front" and "not" on two threads, and the first must
+        not land last and leave the microphone open behind another window.
+        The window's own minimise event has no stamp and always applies; a
+        page report it overtook is then dropped, since its stamp is no newer.
+        """
+        with self._focus_lock:
+            if stamp is not None:
+                try:
+                    stamp = float(stamp)
+                except (TypeError, ValueError):
+                    log.warning("Ignored a focus report with a malformed stamp: %r", stamp)
+                    return self._voice.status()
+                if stamp <= self._focus_stamp:
+                    return self._voice.status()
+                self._focus_stamp = stamp
+            self._window_focused = bool(focused)
+            return self._apply_standby()
+
+    def _apply_standby(self) -> dict:
+        wanted = self._window_focused and settings.get_voice_activation()["push_to_talk"]
+        return self._voice.set_standby(wanted)
 
     def apply_wake_activation(self, enabled: bool) -> None:
         """Start or stop idle wake listening, off the calling thread.

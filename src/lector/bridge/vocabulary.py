@@ -9,7 +9,7 @@ import threading
 
 from lector.features.annotations import highlight_matcher
 from lector.features.reading import ocr
-from lector.features.voice import router
+from lector.features.voice import command_grammar, router
 
 
 class VoiceScope:
@@ -58,6 +58,10 @@ class VoiceScope:
         """
         if self.context == router.DICTATION:
             self._core.voice.set_vocabulary(None)
+            # And no markup pass: dictated text that opens like a trigger
+            # ("highlighting techniques") must not be decoded again as the
+            # page's words with the reader's grammar left over.
+            self._core.voice.set_markup_vocabulary(None)
             return
         # Asked before the vocabulary is built, because for a scanned page
         # read in an earlier session this is what loads its cached words.
@@ -66,8 +70,16 @@ class VoiceScope:
             for region in self.viewport
             if self._core.doc.ocr_status(region["page_index"]) not in (None, ocr.DONE)
         ]
-        extra = self._viewport_vocabulary(self.viewport) if self._core.doc.is_open else []
-        self._core.voice.set_vocabulary(router.vocabulary_for(self.context) + extra)
+        doc = self._core.doc
+        page_count = doc.page_count if doc.is_open else 0
+        self._core.voice.set_vocabulary(router.grammar_for(self.context, page_count))
+        # The page's words go only to the markup pass, never into the command
+        # grammar (see `VoiceEngine._markup_pass`), and only where markup
+        # commands exist: the reader, with a document open.
+        markup = None
+        if doc.is_open and self.context == router.READING:
+            markup = command_grammar.markup_grammar(self._viewport_vocabulary(self.viewport))
+        self._core.voice.set_markup_vocabulary(markup)
 
     def _viewport_vocabulary(self, viewport: list[dict]) -> list[str]:
         """Normalized words visible in `viewport`, for widening the grammar.

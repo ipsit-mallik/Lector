@@ -23,6 +23,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 # voice_support puts `src` on the path; import it before the package.
 import voice_support
 
@@ -142,9 +144,9 @@ class CaptureAlternativesTests(unittest.TestCase):
 
 class VocabularyTests(unittest.TestCase):
     def test_defaults_to_the_navigation_grammar(self):
-        # The recognizer must be able to hear every word the grammar can
-        # match; pinning it to anything else makes commands undetectable.
-        self.assertEqual(ve.VoiceEngine()._vocabulary, command_grammar.VOCABULARY)
+        # Whole phrases, not words: pinned to a bag of words, Vosk could
+        # return any sequence of them. No document is open yet, so no pages.
+        self.assertEqual(ve.VoiceEngine()._vocabulary, command_grammar.grammar_phrases())
 
     def test_accepts_an_explicit_vocabulary(self):
         engine = ve.VoiceEngine(vocabulary=["open", "close"])
@@ -219,6 +221,69 @@ class CommandEndpointTests(unittest.TestCase):
             self.assertFalse(self.engine._check_command_endpoint(False))
 
 
+class _RecordingRecognizer:
+    """Stands in for `KaldiRecognizer`, keeping every byte it is fed."""
+
+    def __init__(self):
+        self.fed: list[bytes] = []
+
+    def AcceptWaveform(self, data):  # noqa: N802 - Vosk's name
+        self.fed.append(bytes(data))
+        return False
+
+    def PartialResult(self):  # noqa: N802
+        return '{"partial": ""}'
+
+    def FinalResult(self):  # noqa: N802
+        return '{"text": ""}'
+
+
+class RawAudioTests(unittest.TestCase):
+    """Regression: every chunk used to reach Vosk after spectral subtraction
+    and a fresh gain of up to 8x per 125 ms, which distorted the features and
+    the online adaptation Vosk does itself. Vosk now hears exactly what the
+    microphone delivered; voice-activity detection runs on its own copy."""
+
+    def setUp(self):
+        self.engine = ve.VoiceEngine()
+        self.recognizer = _RecordingRecognizer()
+        self.engine._recognizer = self.recognizer
+        self.engine._listening = True
+        # A quiet, uneven signal: anything that rescaled or filtered it
+        # would change these bytes.
+        ramp = (np.arange(ve.BLOCK_SIZE, dtype=np.int16) % 200 - 100).astype("<i2")
+        self.chunks = [ramp.tobytes(), (ramp // 3).tobytes(), b"\x00\x00" * ve.BLOCK_SIZE]
+
+    def _consume(self, mode: str) -> None:
+        self.engine._mode = mode
+        self.engine._command_deadline = time.monotonic() + 60
+        for chunk in self.chunks:
+            self.engine._audio.put(chunk)
+        self.engine._audio.put(None)
+        self.engine._consume()
+
+    def test_push_to_talk_feeds_the_recognizer_the_captured_bytes(self):
+        self._consume(ve.MODE_PUSH_TO_TALK)
+        self.assertEqual(self.recognizer.fed, self.chunks)
+
+    def test_the_command_window_feeds_the_recognizer_the_captured_bytes(self):
+        with mock.patch.object(self.engine._frontend, "is_speech", return_value=True):
+            self._consume(ve.MODE_COMMAND)
+        self.assertEqual(self.recognizer.fed, self.chunks)
+
+    def test_voice_activity_is_only_checked_in_the_command_window(self):
+        # Push-to-talk ends on key release and wake listening on Vosk's own
+        # utterance boundary: neither reads the VAD, so neither pays for it.
+        with mock.patch.object(self.engine._frontend, "is_speech") as is_speech:
+            self._consume(ve.MODE_PUSH_TO_TALK)
+        is_speech.assert_not_called()
+
+    def test_the_command_window_checks_voice_activity_on_each_chunk(self):
+        with mock.patch.object(self.engine._frontend, "is_speech", return_value=True) as is_speech:
+            self._consume(ve.MODE_COMMAND)
+        self.assertEqual([c.args[0] for c in is_speech.call_args_list], self.chunks)
+
+
 class NonBlockingStatusTests(unittest.TestCase):
     """Regression: `status()` used to load the ~70 MB model inline, so the
     first `get_voice_status` bridge call blocked for about three seconds.
@@ -236,7 +301,7 @@ class NonBlockingStatusTests(unittest.TestCase):
         # so the cheap "is it installed" check says yes and the expensive
         # load is never attempted.
         self.model_dir = Path(tempfile.mkdtemp(prefix="lector-fake-model-"))
-        (self.model_dir / "placeholder").write_text("not a real model")
+        voice_support.fake_installed_model(self.model_dir)
         self.engine = ve.VoiceEngine(model_dir=self.model_dir)
 
     def tearDown(self):
@@ -310,6 +375,42 @@ class MissingModelTests(unittest.TestCase):
         self.assertFalse(self.engine.status()["available"])
 
 
+class WrongModelTests(unittest.TestCase):
+    """Regression: any Vosk model used to count as installed, so the small
+    mobile model fetched before the switch to lgraph went on being loaded
+    with nothing saying so. Another model is now reported, not used."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="lector-other-model-")
+        self.addCleanup(tmp.cleanup)
+        self.model_dir = Path(tmp.name)
+        for part in ("am", "conf", "graph", "ivector"):
+            (self.model_dir / part).mkdir()
+        (self.model_dir / "README").write_text("US English model for mobile Vosk applications\n")
+        self.engine = ve.VoiceEngine(model_dir=self.model_dir)
+
+    def test_status_says_it_is_the_wrong_model(self):
+        with self.assertLogs("lector.features.voice.engine", level="WARNING"):
+            status = self.engine.status()
+        self.assertFalse(status["available"])
+        self.assertFalse(status["loading"])
+        self.assertEqual(status["error"], ve.MODEL_WRONG)
+
+    def test_the_log_names_what_was_found_and_how_to_fix_it(self):
+        with self.assertLogs("lector.features.voice.engine", level="WARNING") as logs:
+            self.engine.status()
+        text = "\n".join(logs.output)
+        self.assertIn("US English model for mobile", text)
+        self.assertIn("fetch_vosk_model.py --force", text)
+
+    def test_it_is_never_loaded(self):
+        fake_vosk = mock.Mock()
+        with mock.patch.dict(sys.modules, {"vosk": fake_vosk}), \
+                self.assertLogs("lector.features.voice.engine", level="WARNING"):
+            self.assertFalse(self.engine._ensure_model())
+        fake_vosk.Model.assert_not_called()
+
+
 class VoiceErrorWordingTests(unittest.TestCase):
     """What reaches the voice box is a sentence from the engine, never the
     library's own text (hardening H3)."""
@@ -319,8 +420,7 @@ class VoiceErrorWordingTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="lector-voice-")
         self.addCleanup(tmp.cleanup)
-        self.model_dir = Path(tmp.name)
-        (self.model_dir / "am").mkdir()
+        self.model_dir = voice_support.fake_installed_model(Path(tmp.name))
 
     def test_a_model_that_fails_to_load_says_so_without_the_library_text(self):
         fake_vosk = mock.Mock(**{"Model.side_effect": RuntimeError(self.SECRET)})
@@ -333,11 +433,11 @@ class VoiceErrorWordingTests(unittest.TestCase):
         self.assertEqual(engine.status()["error"], ve.MODEL_FAILED)
 
     def test_a_model_folder_that_cannot_be_read_is_not_a_crash(self):
-        # iterdir/resolve used to sit outside the try, where an OSError would
-        # kill the warm-up thread.
+        # The folder checks used to sit outside the try, where an OSError
+        # would kill the warm-up thread.
         engine = ve.VoiceEngine(model_dir=self.model_dir)
 
-        with mock.patch.object(Path, "iterdir", side_effect=PermissionError(self.SECRET)), \
+        with mock.patch.object(ve.model_identity, "check", side_effect=PermissionError(self.SECRET)), \
                 self.assertLogs("lector.features.voice.engine", level="WARNING"):
             self.assertFalse(engine._ensure_model())
 

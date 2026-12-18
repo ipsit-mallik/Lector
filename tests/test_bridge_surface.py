@@ -127,6 +127,7 @@ BRIDGE_METHODS = {
     "set_theme": ('name',),
     "set_voice_activation": ('push_to_talk', 'wake_phrase'),
     "set_voice_context": ('context',),
+    "set_voice_focus": ('focused', 'stamp=None'),
     "set_zoom": ('value',),
     "show_in_folder": ('path',),
     "show_open_document_in_folder": (),

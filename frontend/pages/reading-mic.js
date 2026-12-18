@@ -245,7 +245,7 @@ function renderMicState({ state: micState, text, error, command, clarify, ocr, w
       break;
     default:
       micLabel.textContent = wake ? "Listening for “Hey Lector”" : "Mic idle";
-      micPill.title = "";
+      micPill.title = micPrivacyNote(wake, pushToTalk);
       micHint.textContent = idleHint(wake, pushToTalk);
   }
 }

@@ -67,6 +67,10 @@ Rejected:
 
 Free, runs fully on-device, grammar-constrained against a small fixed command vocabulary — not general-purpose transcription.
 
+- **Model: `vosk-model-en-us-0.22-lgraph`** (Apache-2.0; ~128 MB download, ~205 MB unpacked, about 420 MB of RAM in the running process). The "lgraph" variant builds its grammar at run time, which a command grammar needs, and is the step up from `vosk-model-small-en-us-0.15` (the mobile model, ~40 MB), which mis-heard real speech. The full `vosk-model-en-us-0.22` (~1.8 GB) buys open-ended transcription accuracy a command grammar doesn't use. Identity is checked, not assumed: the fetch script writes a marker naming the model and verifies `am/final.mdl` against a pinned SHA-256, and the engine refuses any other model with "The installed speech model isn't the one Lector needs." (`features/voice/model_identity.py`). An older model left in `assets/vosk_model/` is replaced by `python scripts/fetch_vosk_model.py --force`. The small model is still pinned (`--model small`), into `assets/vosk_model_small/`, for side-by-side measurement only; it is never loaded by the app or bundled.
+- **Measured, not assumed.** `scripts/record_voice_testset.py` records the developer saying every phrase in the "What can I say?" list, into `tests/voice_testset/ipsit/` (gitignored; any other set, such as synthetic speech, goes in a folder of its own beside it, and the recorder counts only takes it made itself); `scripts/eval_voice.py` scores the real engine on those recordings (command accuracy, word error rate, decode time, end-of-speech-to-command latency, RAM), one line per configuration, with either pinned model (`--model lgraph|small`). Results and what each pipeline change did are in `docs/ARCHITECTURE.md` § "Voice recognition pipeline".
+- **Voice activity: Silero VAD** (MIT, ~2 MB ONNX) through `onnxruntime` (MIT), only for ending the post-wake command window on silence.
+
 Rejected alternatives and why:
 - **Cloud APIs** (Whisper API, Google Speech, Azure) — cost per use, require internet, contradict the $0/offline constraints.
 - **Whisper.cpp** — offline, but built for general transcription; overkill for a small fixed command set.
@@ -74,7 +78,7 @@ Rejected alternatives and why:
 
 ## Audio capture: sounddevice
 
-Straightforward, cross-platform microphone input.
+Straightforward, cross-platform microphone input. The engine asks for 16 kHz mono 16-bit on the default input device (on Windows, PortAudio's MME host API; the OS resamples from the device's native 44.1 or 48 kHz, measured delivering 16,004 Hz). The captured bytes go to Vosk unchanged: no gain, no noise suppression (`docs/ARCHITECTURE.md` § "Voice recognition pipeline" says why). Blocks are 50 ms. With push-to-talk on, the stream stays open while a Lector window is in front, so a press starts with the half second before it, and `sounddevice` is imported (PortAudio started) at launch so any open that does happen is quick; the audio stays in memory (`docs/PRD.md` § Privacy).
 
 ## Packaging: Nuitka
 
@@ -89,6 +93,14 @@ State is limited to two kinds of data:
 Besides those two, one disposable cache: the text OCR found on scanned pages, one JSON file per page in an `ocr` folder beside the settings file, capped at 100 MB and evicted least recently used first. It is derived data — deleting it only means a page is read again — and is kept out of the PDF on purpose, since Lector only ever writes highlights into a document (see `docs/ARCHITECTURE.md`).
 
 A database would be unjustified complexity for this data shape — there is no multi-record relational data, no concurrent access, and no querying need beyond "read this small settings blob."
+
+## Offline and free only
+
+Offline and free only; every bundled model's licence must allow redistribution.
+
+- **Nothing in the voice path uses the network at run time:** no model downloads on first launch, no update checks, no telemetry. Models are bundled at packaging time (Nuitka); the `scripts/fetch_*.py` downloaders are developer tools and are never shipped or called by the app. Vosk's own Python wrapper can download a model when it is given a name instead of a path, so the engine always passes a path.
+- **How it is checked.** `tests/test_guard_rails.py` keeps network libraries out of `src/`. `tests/test_voice_offline.py` runs the real voice path (model load, every screen's grammar, push-to-talk, the markup pass) in a process where `scripts/offline_guard.py` refuses every non-loopback connection and name lookup, third-party code included. `python scripts/eval_voice.py --offline` does the same for a full accuracy run. What those can't see is native code opening sockets itself, so before a release the eval and the app are also run once with the network adapter switched off.
+- **Every component and model is listed in `docs/THIRD_PARTY_LICENSES.md`** with its licence and what redistribution requires, checked at the source, in the same change that adds it.
 
 ## Explicitly banned / ruled out
 

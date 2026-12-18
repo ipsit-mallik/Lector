@@ -310,7 +310,11 @@ class GrammarSwapTests(unittest.TestCase):
         self.api._voice = mock.MagicMock()
 
     def _applied(self) -> set[str]:
-        return set(self.api._voice.set_vocabulary.call_args[0][0])
+        """The words of the phrases the recognizer was last pinned to (the
+        grammar is whole phrases; these tests are about which words a
+        screen's phrases bring with them)."""
+        phrases = self.api._voice.set_vocabulary.call_args[0][0]
+        return {word for phrase in phrases for word in phrase.split()}
 
     def test_each_screen_gets_its_own_grammar(self):
         self.api.set_voice_context(router.HOME)

@@ -232,7 +232,7 @@ const OPEN_FILE_MARKUP = `
         </div>
       </div>
       <div class="dialog-footer">
-        <span class="hint">Click a folder or file, or say its number, or "home" / "desktop" / "documents" / "downloads".</span>
+        <span class="hint">Click a folder or file, or say its number, or "home folder" / "desktop" / "documents" / "downloads".</span>
         <button class="btn btn-secondary" id="openFileDialogCancelBtn">Cancel</button>
       </div>
     </div>

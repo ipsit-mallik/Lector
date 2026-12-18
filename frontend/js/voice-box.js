@@ -77,6 +77,9 @@ function createVoiceBox({ box, state: stateEl, detail: detailEl, live }) {
     box.classList.toggle("starting", false);
     box.classList.toggle("listening", state === "listening");
     box.classList.toggle("unavailable", state === "unavailable" || state === "off");
+    // At rest only: while listening or showing a result the box is about
+    // what was said, and its old tooltip would talk over that.
+    box.title = state === "idle" ? micPrivacyNote(wake, pushToTalk) : "";
 
     switch (state) {
       case "unavailable":

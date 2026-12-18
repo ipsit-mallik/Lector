@@ -472,6 +472,9 @@ class Api:
     def set_voice_activation(self, push_to_talk: bool, wake_phrase: bool) -> dict:
         return self._voice_controller.set_voice_activation(push_to_talk, wake_phrase)
 
+    def set_voice_focus(self, focused: bool, stamp: float | None = None) -> dict:
+        return self._voice_controller.set_voice_focus(focused, stamp)
+
     def request_microphone(self) -> dict:
         return self._voice_controller.request_microphone()
 

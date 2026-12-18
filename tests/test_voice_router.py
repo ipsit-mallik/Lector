@@ -10,6 +10,7 @@ home) resolve the same way regardless of which context is active, and the
 `reading` context still produces exactly what `command_grammar.resolve`
 alone would — the "migrate without changing behavior" contract 8.4 promises.
 """
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -230,6 +231,18 @@ class PickerContextTests(unittest.TestCase):
 
 
 class OpenDialogContextTests(unittest.TestCase):
+    def test_the_top_hypothesis_wins_over_a_number_in_the_alternatives(self):
+        # Regression: every alternative was tried as a row number before the
+        # top hypothesis was tried against the dialog's own phrases, so
+        # "home" heard correctly lost to Vosk's lower-ranked guess "one".
+        result = router.resolve(router.OPEN_DIALOG, "home folder", alternatives=["one"])
+        self.assertEqual(result["command"]["intent"], router.DIALOG_HOME)
+
+    def test_a_number_in_the_alternatives_still_counts_when_the_top_matches_nothing(self):
+        result = router.resolve(router.OPEN_DIALOG, "zzz", alternatives=["three"])
+        self.assertEqual(result["command"]["intent"], router.DIALOG_PICK)
+        self.assertEqual(result["command"]["index"], 3)
+
     def test_a_spoken_number_resolves_to_dialog_pick_with_its_index(self):
         result = router.resolve(router.OPEN_DIALOG, "three")
         self.assertEqual(result["command"]["intent"], router.DIALOG_PICK)
@@ -256,7 +269,7 @@ class OpenDialogContextTests(unittest.TestCase):
 
     def test_quick_access_names_resolve_to_their_own_intents(self):
         expected = {
-            "home": router.DIALOG_HOME,
+            "home folder": router.DIALOG_HOME,
             "desktop": router.DIALOG_DESKTOP,
             "documents": router.DIALOG_DOCUMENTS,
             "downloads": router.DIALOG_DOWNLOADS,
@@ -265,14 +278,14 @@ class OpenDialogContextTests(unittest.TestCase):
             result = router.resolve(router.OPEN_DIALOG, phrase)
             self.assertEqual(result["command"]["intent"], intent, msg=phrase)
 
-    def test_go_to_home_reaches_the_home_folder_chip_like_the_other_chips(self):
+    def test_go_to_home_folder_reaches_the_home_folder_chip_like_the_other_chips(self):
         for context in (router.OPEN_DIALOG, router.SAVE_DIALOG):
-            result = router.resolve(context, "go to home")
+            result = router.resolve(context, "go to home folder")
             self.assertEqual(result["command"]["intent"], router.DIALOG_HOME, msg=context)
 
     def test_go_home_stays_the_global_command_not_the_home_folder_chip(self):
         # "go home" is a global phrase and globals resolve before a context's
-        # own table, so the Home folder chip is reached by the bare word only.
+        # own table, so the Home folder chip is reached by "home folder".
         for context in (router.OPEN_DIALOG, router.SAVE_DIALOG):
             result = router.resolve(context, "go home")
             self.assertEqual(result["command"]["intent"], router.GO_HOME, msg=context)
@@ -304,7 +317,7 @@ class SaveDialogContextTests(unittest.TestCase):
 
     def test_quick_access_names_resolve_the_same_as_in_open_dialog(self):
         expected = {
-            "home": router.DIALOG_HOME,
+            "home folder": router.DIALOG_HOME,
             "desktop": router.DIALOG_DESKTOP,
             "documents": router.DIALOG_DOCUMENTS,
             "downloads": router.DIALOG_DOWNLOADS,
@@ -437,6 +450,104 @@ class VocabularyTests(unittest.TestCase):
         # with no context set and expect reading commands to resolve; this
         # pins down the default that makes that continue to work.
         self.assertEqual(router.DEFAULT_CONTEXT, router.READING)
+
+
+def _syllables(word: str) -> int:
+    """A spelling-based syllable count (vowel groups, less a silent final
+    e): rough, but right for every word in these tables."""
+    groups = len(re.findall(r"[aeiouy]+", word))
+    if word.endswith("e") and not word.endswith(("le", "ee")) and groups > 1:
+        groups -= 1
+    return max(groups, 1)
+
+
+class NumberedRowScopeTests(unittest.TestCase):
+    """Scopes where a bare spoken number picks a row: a phrase there that
+    sounds like a number does that row's action instead of its own. "home"
+    in the Open/Save windows was heard as "one" and picked row one."""
+
+    BARE_NUMBER_SCOPES = tuple(
+        context for context, prefixes in router._ROW_NUMBER_PREFIXES.items() if "" in prefixes
+    )
+    NUMBER_WORDS = frozenset(router._PICKER_NUMBER_WORDS)
+
+    def _own_phrases(self, context):
+        return {p for phrasings in router._PHRASE_TABLE_BY_CONTEXT[context].values() for p in phrasings}
+
+    def test_the_scopes_checked_are_the_ones_with_numbered_rows(self):
+        self.assertEqual(
+            set(self.BARE_NUMBER_SCOPES),
+            {router.PICKER, router.OPEN_DIALOG, router.SAVE_DIALOG, router.FILE_TOOL, router.ORGANISE_INSERT},
+        )
+
+    def test_no_phrase_is_a_lone_one_syllable_word(self):
+        # One-syllable words are what the one-syllable numbers (one, two,
+        # ... ten, twelve) are confused with; two words or two syllables
+        # are not mistaken for a bare number the same way.
+        for context in self.BARE_NUMBER_SCOPES:
+            for phrase in self._own_phrases(context):
+                words = phrase.split()
+                with self.subTest(context=context, phrase=phrase):
+                    self.assertFalse(len(words) == 1 and _syllables(words[0]) == 1)
+
+    def test_no_phrase_contains_a_number_word(self):
+        for context in self.BARE_NUMBER_SCOPES:
+            for phrase in self._own_phrases(context):
+                with self.subTest(context=context, phrase=phrase):
+                    self.assertFalse(set(phrase.split()) & self.NUMBER_WORDS)
+
+    def test_bare_home_is_no_longer_a_dialog_phrase(self):
+        for context in (router.OPEN_DIALOG, router.SAVE_DIALOG):
+            with self.subTest(context=context):
+                self.assertNotIn("home", router.grammar_for(context))
+                self.assertIsNone(router.resolve(context, "home")["command"])
+
+    def test_home_folder_heard_as_one_in_the_alternatives_still_goes_home(self):
+        for context in (router.OPEN_DIALOG, router.SAVE_DIALOG):
+            result = router.resolve(context, "home folder", alternatives=["one"])
+            self.assertEqual(result["command"]["intent"], router.DIALOG_HOME, msg=context)
+
+    def test_the_syllable_count_catches_the_word_that_was_misheard(self):
+        self.assertEqual(_syllables("home"), 1)
+        self.assertEqual([_syllables(w) for w in ("cancel", "confirm", "desktop", "documents", "downloads")],
+                         [2, 2, 2, 3, 2])
+
+
+class ExactScreenParseBeatsFuzzyGlobalTests(unittest.TestCase):
+    """Regression: "go to seven" opened Recent files. Globals were matched
+    first and fuzzily, and "go to seven" scores 0.75 against "go to recent",
+    so it never reached the reading grammar, where it is `GOTO_PAGE` 7 word
+    for word."""
+
+    def _command(self, text, alternatives=None, context=router.READING):
+        return router.resolve(context, text, alternatives)["command"]
+
+    def test_go_to_a_bare_number_goes_to_that_page(self):
+        for text, page in (("go to seven", 7), ("go to three", 3), ("go to twelve", 12)):
+            with self.subTest(text=text):
+                command = self._command(text)
+                self.assertEqual((command["intent"], command["page"]), (command_grammar.GOTO_PAGE, page))
+
+    def test_go_to_recent_still_goes_to_recent_files(self):
+        for text in ("go to recent", "show recent files"):
+            with self.subTest(text=text):
+                self.assertEqual(self._command(text)["intent"], router.GO_RECENT)
+
+    def test_a_near_miss_of_a_global_still_reaches_it(self):
+        # Nothing on the reading screen parses "go to recents" exactly, so the
+        # fuzzy global match is still the answer.
+        self.assertEqual(self._command("go to recents")["intent"], router.GO_RECENT)
+
+    def test_an_exact_page_parse_beats_a_global_alternative_ranked_below_it(self):
+        command = self._command("go to seven", ["go to recent"])
+        self.assertEqual(command["intent"], command_grammar.GOTO_PAGE)
+
+    def test_an_exact_global_alternative_beats_a_fuzzy_top_guess(self):
+        self.assertEqual(self._command("go to to", ["go to recent"])["intent"], router.GO_RECENT)
+
+    def test_other_screens_read_their_own_exact_phrases_first_too(self):
+        self.assertEqual(self._command("three", context=router.PICKER)["intent"], router.PICK)
+        self.assertEqual(self._command("open number three", context=router.HOME)["intent"], router.OPEN_NUMBER)
 
 
 if __name__ == "__main__":

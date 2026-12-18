@@ -73,6 +73,8 @@ dictated sentence that happens to contain "help" or "go home" must reach the
 caller as plain text, not get hijacked into a global command partway through
 being spoken.
 """
+import functools
+
 from lector.features.voice import command_grammar, fuzzy
 
 HOME = "home"
@@ -329,10 +331,12 @@ DIALOG_DOCUMENTS = "DIALOG_DOCUMENTS"
 DIALOG_DOWNLOADS = "DIALOG_DOWNLOADS"
 
 _DIALOG_QUICK_ACCESS_PHRASES: dict[str, tuple[str, ...]] = {
-    # No bare "go home": that phrase is the global GO_HOME, which resolve()
-    # matches first, so listing it here would be dead. "go to home" matches the
+    # Not a bare "home": these dialogs also take a bare row number, and "home"
+    # was heard as "one" and picked row one. "home folder" is two words, which
+    # no number phrase sounds like. Not "go home" either: that is the global
+    # GO_HOME, which resolve() matches first. "go to home folder" follows the
     # other chips' "go to <name>" form without colliding with it.
-    DIALOG_HOME: ("home", "go to home"),
+    DIALOG_HOME: ("home folder", "go to home folder"),
     DIALOG_DESKTOP: ("desktop", "go to desktop"),
     DIALOG_DOCUMENTS: ("documents", "go to documents"),
     DIALOG_DOWNLOADS: ("downloads", "go to downloads"),
@@ -626,6 +630,81 @@ _CONTEXT_VOCABULARY: dict[str, list[str]] = {
 }
 
 
+# How far the numbered rows of a picker, file dialog or file-tool list are
+# generated as phrases ("open number twelve", "twelve"). No list is capped in
+# the code (Recent is ten; a folder such as Downloads can hold hundreds), and
+# the number readers take any number, so the grammar goes as far as a number
+# can be said. Measured: about 1,900 phrases, 4-10 ms to build a recognizer.
+ROW_NUMBER_LIMIT = command_grammar.MAX_SPOKEN_NUMBER
+
+# Which contexts read a spoken row number, and with what lead ("" = bare).
+_ROW_NUMBER_PREFIXES: dict[str, tuple[str, ...]] = {
+    HOME: OPEN_NUMBER_PREFIXES,
+    PICKER: ("",),
+    OPEN_DIALOG: ("",),
+    SAVE_DIALOG: ("",),
+    FILE_TOOL: ("",),
+    ORGANISE_INSERT: ("",),
+}
+
+_PHRASE_TABLE_BY_CONTEXT: dict[str, dict[str, tuple[str, ...]]] = {
+    HOME: HOME_PHRASES,
+    SETTINGS: SETTINGS_PHRASES,
+    PICKER: PICKER_PHRASES,
+    OPEN_DIALOG: OPEN_DIALOG_PHRASES,
+    SAVE_DIALOG: SAVE_DIALOG_PHRASES,
+    DICTATION: DICTATION_PHRASES,
+    REMOVE_CONFIRM: REMOVE_CONFIRM_PHRASES,
+    SAVE_CONFIRM: SAVE_CONFIRM_PHRASES,
+    REFERENCE: REFERENCE_PHRASES,
+    OVERWRITE_CONFIRM: OVERWRITE_CONFIRM_PHRASES,
+    REPLACE_CONFIRM: REPLACE_CONFIRM_PHRASES,
+    PASSWORD_PROMPT: PASSWORD_PROMPT_PHRASES,
+    FILE_TOOL: FILE_TOOL_PHRASES,
+    ORGANISE_INSERT: ORGANISE_INSERT_PHRASES,
+    ORGANISE: ORGANISE_PHRASES,
+}
+
+
+def _table_phrases(table: dict[str, tuple[str, ...]]) -> set[str]:
+    return {phrasing for phrasings in table.values() for phrasing in phrasings}
+
+
+def grammar_for(context: str, page_count: int = 0) -> list[str]:
+    """See `_grammar_for`; a fresh list each call, from a cache (it is
+    rebuilt on every key press, and depends on nothing else)."""
+    return list(_grammar_for(context, page_count))
+
+
+@functools.lru_cache(maxsize=4 * command_grammar.GRAMMAR_CACHE_SIZE)
+def _grammar_for(context: str, page_count: int) -> tuple[str, ...]:
+    """The whole phrases the recognizer may return while `context` is active:
+    the global commands it allows, its own table, and its numbered phrases
+    (rows up to `ROW_NUMBER_LIMIT`; in `READING`, "go to page N" up to
+    `page_count`, the open document's length).
+
+    This, not `vocabulary_for`'s words, is what `VoiceScope.refresh` hands to
+    `VoiceEngine.set_vocabulary` (see `command_grammar.grammar_phrases` for
+    why phrases). The visible page's words are not here: they are only
+    listened for in the markup pass (`command_grammar.markup_grammar`).
+    """
+    allowed = MODAL_ALLOWED_GLOBALS.get(context)
+    globals_heard = {
+        phrasing
+        for intent, phrasings in GLOBAL_PHRASES.items()
+        if allowed is None or intent in allowed
+        for phrasing in phrasings
+    }
+    if context == READING:
+        scoped = set(command_grammar.grammar_phrases(page_count))
+    else:
+        scoped = _table_phrases(_PHRASE_TABLE_BY_CONTEXT.get(context, {}))
+    prefixes = _ROW_NUMBER_PREFIXES.get(context)
+    if prefixes:
+        scoped |= set(command_grammar.number_phrases(prefixes, ROW_NUMBER_LIMIT))
+    return tuple(sorted(globals_heard | scoped))
+
+
 def vocabulary_for(context: str) -> list[str]:
     """Every word the recognizer needs to hear while `context` is active.
 
@@ -761,6 +840,46 @@ def _parse_dialog_number(text: str) -> dict | None:
     }
 
 
+# Which screens read a spoken number, and how (`resolve`).
+_NUMBER_PARSERS = {
+    PICKER: _parse_picker_number,
+    HOME: _parse_open_number,
+    OPEN_DIALOG: _parse_dialog_number,
+    SAVE_DIALOG: _parse_dialog_number,
+    FILE_TOOL: _parse_dialog_number,
+    ORGANISE_INSERT: _parse_dialog_number,
+}
+
+
+def _parse_in_context(context: str, text: str) -> dict | None:
+    """`text` read by `context`'s own grammar alone (no globals): the reading
+    grammar, or the screen's number reader and then its phrase table."""
+    if context == READING:
+        return command_grammar.parse(text)
+    parse_number = _NUMBER_PARSERS.get(context)
+    command = parse_number(text) if parse_number is not None else None
+    table = _CONTEXT_PHRASE_TABLES.get(context)
+    if command is None and table is not None:
+        command = _match_phrases(text, *table)
+    return command
+
+
+def _exact_match(context: str, candidates: tuple[str, ...]) -> dict | None:
+    """The first candidate, best first, that a global phrase or the screen's
+    own grammar matches *exactly* (score 1.0); a global wins a tie.
+
+    Without this pass a fuzzy global match beat an exact screen parse:
+    "go to seven" is `GOTO_PAGE` 7 in the reading grammar word for word, but
+    scores 0.75 against the global "go to recent", and globals were tried
+    first, so saying it opened Recent files.
+    """
+    for candidate in candidates:
+        for command in (_match_global(candidate, context), _parse_in_context(context, candidate)):
+            if command is not None and command.get("score", 0.0) >= 1.0:
+                return command
+    return None
+
+
 def resolve(context: str, text: str, alternatives: list[str] | None = None) -> dict:
     """Interpret a recognized phrase for whichever `context` is active.
 
@@ -800,6 +919,10 @@ def resolve(context: str, text: str, alternatives: list[str] | None = None) -> d
                 return {"command": command, "clarify": None}
         return {"command": None, "clarify": None}
 
+    exact = _exact_match(context, (text, *(alternatives or ())))
+    if exact is not None:
+        return {"command": exact, "clarify": None}
+
     for candidate in (text, *(alternatives or ())):
         command = _match_global(candidate, context)
         if command is not None:
@@ -808,30 +931,17 @@ def resolve(context: str, text: str, alternatives: list[str] | None = None) -> d
     if context == READING:
         return command_grammar.resolve(text, alternatives)
 
-    if context == PICKER:
-        for candidate in (text, *(alternatives or ())):
-            command = _parse_picker_number(candidate)
-            if command is not None:
-                return {"command": command, "clarify": None}
-
-    if context == HOME:
-        for candidate in (text, *(alternatives or ())):
-            command = _parse_open_number(candidate)
-            if command is not None:
-                return {"command": command, "clarify": None}
-
-    if context in (OPEN_DIALOG, SAVE_DIALOG, FILE_TOOL, ORGANISE_INSERT):
-        for candidate in (text, *(alternatives or ())):
-            command = _parse_dialog_number(candidate)
-            if command is not None:
-                return {"command": command, "clarify": None}
-
+    # Vosk's ranking decides: each hypothesis, best first, is tried as this
+    # screen's number and then against its own table before the next one is
+    # looked at. Trying every alternative as a number first let a correctly
+    # heard "home" (now "home folder") lose to the lower-ranked guess "one".
+    parse_number = _NUMBER_PARSERS.get(context)
     table = _CONTEXT_PHRASE_TABLES.get(context)
-    if table is not None:
-        ordered_phrases, phrase_to_intent = table
-        for candidate in (text, *(alternatives or ())):
-            command = _match_phrases(candidate, ordered_phrases, phrase_to_intent)
-            if command is not None:
-                return {"command": command, "clarify": None}
+    for candidate in (text, *(alternatives or ())):
+        command = parse_number(candidate) if parse_number is not None else None
+        if command is None and table is not None:
+            command = _match_phrases(candidate, *table)
+        if command is not None:
+            return {"command": command, "clarify": None}
 
     return {"command": None, "clarify": None}

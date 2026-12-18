@@ -32,8 +32,11 @@ function voiceContext(answers) {
     setTimeout,
     console: { error() {} },
     window: { addEventListener() {}, dispatchEvent() {} },
-    document: { activeElement: null, addEventListener() {} },
-    callApi: (method) => answers[method](),
+    document: { activeElement: null, addEventListener() {}, hasFocus: () => true, visibilityState: "visible" },
+    // The focus report stamps itself with the page's clock.
+    performance: { timeOrigin: 0, now: () => 0 },
+    // Calls a scenario doesn't answer (the focus report) succeed quietly.
+    callApi: (method) => (answers[method] || (() => Promise.resolve({})))(),
   });
   vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
   vm.runInContext("this.start = (onState) => initVoice(onState);", context);

@@ -123,6 +123,25 @@ def wake_phrase_confidence(words: list[dict]) -> float | None:
     return None
 
 
+def wake_phrase_end(words: list[dict]) -> float | None:
+    """When the wake phrase's last adjacent occurrence in `words` ends, in
+    seconds from the recognizer's first sample (Vosk's word times keep
+    counting across utterances), or `None` if the phrase is not there.
+
+    `words` is the same `SetWords(True)` list `wake_phrase_confidence` reads.
+    The engine plays the audio from this point on into the command
+    recognizer, so a command said straight after the phrase is not lost
+    while Vosk waits for the silence that closes the wake utterance.
+    """
+    tokens = [w.get("word", "") for w in words]
+    span = len(WAKE_WORDS)
+    for i in range(len(tokens) - span, -1, -1):
+        if tuple(tokens[i:i + span]) == WAKE_WORDS:
+            end = words[i + span - 1].get("end")
+            return float(end) if end is not None else None
+    return None
+
+
 def strip_wake_phrase(text: str) -> str:
     """Whatever followed the wake phrase in `text`, or "".
 

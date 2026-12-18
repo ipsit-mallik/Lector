@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from lector.features.voice import audio_frontend as af  # noqa: E402
 from lector.features.voice import engine as ve  # noqa: E402
+from lector.features.voice import model_identity  # noqa: E402
 
 # `engine.MODEL_DIR` is derived from the installed package's own location,
 # which is right for the app and wrong for a checkout that borrows an already
@@ -34,6 +35,19 @@ VAD_SKIP_REASON = (
     "no loadable VAD model - run: python scripts/fetch_vad_model.py, or "
     "set LECTOR_VAD_MODEL to an existing one"
 )
+
+
+def fake_installed_model(model_dir: Path) -> Path:
+    """A folder that passes `model_identity.check` without being a loadable
+    model: the parts, the fetch script's marker, and an `am/final.mdl` of the
+    pinned size (a sparse file, so it costs no disk). For tests that need the
+    engine to believe a model is installed and then do something else."""
+    for part in model_identity.MODEL_PARTS:
+        (model_dir / part).mkdir(parents=True, exist_ok=True)
+    (model_dir / model_identity.MARKER_NAME).write_text(model_identity.MODEL_NAME, encoding="utf-8")
+    with open(model_dir / model_identity.IDENTITY_FILE, "wb") as f:
+        f.truncate(model_identity.LGRAPH.identity_size)
+    return model_dir
 
 
 def engine(**kwargs) -> ve.VoiceEngine:
